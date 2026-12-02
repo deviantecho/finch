@@ -1,6 +1,13 @@
 # Validation record
 
-Documentation refreshed on 2 December 2026 (Asia/Calcutta) for the Next.js/Node/PostgreSQL version.
+Public release verified on 2 December 2026 (Asia/Calcutta).
+
+- Application: [finch-deviantecho.onrender.com](https://finch-deviantecho.onrender.com)
+- Verified application revision: [`1c4f4255e29c7958a8e12bb7e5c76debfb52b497`](https://github.com/deviantecho/finch/commit/1c4f4255e29c7958a8e12bb7e5c76debfb52b497)
+- Hosting: Render Node web service with Neon PostgreSQL
+- CI: [successful GitHub Actions run](https://github.com/deviantecho/finch/actions/runs/46890919790)
+
+Later documentation-only commits may follow this application revision; the observations below refer to the revision above.
 
 ## Verified in this revision
 
@@ -9,8 +16,11 @@ Documentation refreshed on 2 December 2026 (Asia/Calcutta) for the Next.js/Node/
 | `npm test` | 48 passed, 0 failed | Local automated run after the Node/PostgreSQL migration. |
 | `npm run typecheck` | Passed | Application TypeScript, including the custom account UI and all finance pages. |
 | `npm run lint` | Passed, 0 errors and 0 warnings | Full repository ESLint run after the release fixes. |
+| GitHub CI | Passed | Automated workflow for the linked application release. |
+| Deployed API smoke | 10/10 passed | Public API boundaries and a real OpenRouter tool-based review. |
+| Deployed account/persistence checks | 10/10 passed | Actual HTTPS authentication and Neon PostgreSQL persistence using synthetic accounts. |
 
-The final public deployment and its database/model configuration remain pending verification in this record. No deployed success, latency or accuracy result is claimed below.
+The two deployed runs have different scopes and may exercise overlapping behavior; their counts are not presented as twenty unique scenarios. No latency benchmark or model-accuracy score is claimed.
 
 ## What the automated suite exercises
 
@@ -47,17 +57,25 @@ node scripts/smoke-test.mjs https://finch-deviantecho.onrender.com
 
 Use `--review` only when intentionally requesting a real provider call; it consumes an app allowance and may incur provider cost. Use `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing synthetic test account; the script signs in and revokes that new session. Secrets must stay in the environment, never in committed commands or reports.
 
-## Public-release checks still to record
+## Observed public-release behavior
 
-- Public root and `/api/health` respond from the intended Render service.
-- `/api/workspace` reports the intended storage and AI configuration without exposing personal data to anonymous clients.
-- Account registration/login/logout work through HTTPS; a synthetic personal expense persists after reload and a new session.
-- Stale workspace versions return HTTP 409; no unexpected identity-header authentication is accepted.
-- A live review uses real tools over fictional data and displays the returned model/trace accurately, or guided mode is clearly labeled when intentionally unconfigured.
-- Desktop and phone navigation, transaction editor, filter toolbar, import preview, bill recording, budget/goal edits and backup/restore remain usable after the final build.
-- Unicode currency, minus signs, separators and ellipses render correctly in the release bundle.
+The public API smoke run passed all ten checks, including a real OpenRouter review over fictional data. The review executed finance tools and returned their computed results; it was not a mocked provider response or a guided-only fallback. The public workspace reports live AI availability. This is a functional smoke test, not a judgment of general model accuracy.
 
-Local prototype browser checks and earlier provider probes are not presented as evidence for the migrated public deployment. Add the final deployed revision, observed results and any failures here after verification.
+A separate ten-check run exercised the actual deployed account and Neon database path using two synthetic accounts. It verified production secure-cookie behavior, account isolation, an expense saved as JSONB and read back after logout and a new login, HTTP 409 for a stale workspace version, HTTP 400 when required personal-review consent was omitted, and rejection of revoked sessions. Both synthetic accounts and their test data were cleaned up afterward.
+
+These checks establish that the process, authentication, database and provider paths worked during verification. They do not rely solely on the process-health endpoint and do not guarantee future availability.
+
+## Browser and layout checks
+
+The migrated local interface was inspected at a 1,440 px desktop width and a 390 px phone width. Responsive navigation and layout were checked, and adding/deleting an expense was exercised. Earlier text-encoding problems were corrected.
+
+The public application was inspected through its rendered DOM: the page loaded, currency and separator characters were correct, and live AI availability was displayed. No final public screenshot was retained. The public browser observations are not represented as a complete visual regression test or as a fresh end-to-end recheck of every import, backup and editing workflow.
+
+## Hosting behavior
+
+This is a public demo on Render's free web-service plan in Singapore. Render documents that it sleeps after 15 minutes without incoming traffic and usually takes about one minute to restart on the next request. A cold start should not be confused with an application failure. The finance records are persisted separately in Neon PostgreSQL. [Render free-service documentation](https://render.com/docs/free#spinning-down-on-idle).
+
+The service uses Render's default TCP health check. The HTTP `/api/health` endpoint was verified separately during the API smoke run.
 
 ## Boundaries
 

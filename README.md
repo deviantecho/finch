@@ -4,9 +4,11 @@ A personal-finance workspace that turns an expense ledger into an evidence-backe
 
 Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
 
-[Source](https://github.com/deviantecho/finch) · [Deployment target](https://finch-deviantecho.onrender.com) · [Interview guide](INTERVIEW_GUIDE.md) · [Validation record](VALIDATION.md)
+[Source](https://github.com/deviantecho/finch) · [Live demo](https://finch-deviantecho.onrender.com) · [Interview guide](INTERVIEW_GUIDE.md) · [Validation record](VALIDATION.md)
 
-**Deployment status:** the Render deployment is being prepared. The target URL above is not yet a verified live release in this documentation revision.
+**Live and verified:** Render serves the application with Neon PostgreSQL and a real OpenRouter tool-calling review. Application revision [`1c4f425`](https://github.com/deviantecho/finch/commit/1c4f4255e29c7958a8e12bb7e5c76debfb52b497) passed deployed API and account/persistence checks; [GitHub CI passed](https://github.com/deviantecho/finch/actions/runs/46890919790). See the [validation record](VALIDATION.md) for scope.
+
+**First visit:** the free Render web service sleeps after 15 idle minutes and can take about a minute to wake. Allow it to load before starting a demo. Personal records live in Neon PostgreSQL, outside the web service filesystem. [Render free-service behavior](https://render.com/docs/free#spinning-down-on-idle).
 
 ## Try the product
 
@@ -47,7 +49,7 @@ flowchart LR
   Tools --> Ledger
 ```
 
-Next.js runs as a standalone Node application on Render. PostgreSQL stores users, hashed session tokens, JSONB workspaces and rate-limit buckets. Application tables use the `finch_` prefix. Schema initialization is idempotent and serialized with a PostgreSQL advisory lock.
+Next.js runs as a standalone Node application on Render's free plan in Singapore. The public deployment uses Neon PostgreSQL, which stores users, hashed session tokens, JSONB workspaces and rate-limit buckets. Application tables use the `finch_` prefix. Schema initialization is idempotent and serialized with a PostgreSQL advisory lock.
 
 The model defaults to `google/gemini-3-flash-preview`, configurable through `OPENROUTER_MODEL`. This project orchestrates a pretrained model; it does not claim to train or fine-tune a financial model.
 
@@ -128,13 +130,13 @@ Live-review quotas are five anonymous attempts per visitor/day, twenty authentic
 
 Use a Node web service connected to this repository and a durable PostgreSQL database. Set:
 
-- Build command: `npm ci && npm run build`
+- Build command: `npm ci --include=dev && npm run build`
 - Start command: `npm start`
-- Health-check path: `/api/health`
+- Optional HTTP health-check path: `/api/health`
 - Runtime: Node 24
 - Environment: `DATABASE_URL`, `APP_URL`; optionally `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`
 
-Use the database provider's connection string and required TLS parameters. Keep credentials in the host's secret environment settings. The server binds to `0.0.0.0` and the host-supplied `PORT`; startup initializes the schema. The health endpoint checks process responsiveness, not database or model readiness. Confirm all three separately before presenting a deployment as fully working.
+Use the database provider's connection string and required TLS parameters. Keep credentials in the host's secret environment settings. The server binds to `0.0.0.0` and the host-supplied `PORT`; startup initializes the schema. The current public service uses Render's default TCP health check; `/api/health` was tested separately over HTTP. That endpoint checks process responsiveness, not database or model readiness. Confirm all three separately for a new deployment.
 
 ## Verification
 
@@ -148,10 +150,10 @@ node scripts/smoke-test.mjs http://localhost:5173
 
 `npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL.
 
-The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. See [VALIDATION.md](VALIDATION.md) for observed results and remaining release checks.
+The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. See [VALIDATION.md](VALIDATION.md) for the verified release, observed results and test boundaries.
 
 ## Scope and source
 
 INR, manual/CSV records and monthly schedules are supported. Bank sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
 
-The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE). The repository does not claim independently certified clean-room authorship or real-world model accuracy. See the [interview guide](INTERVIEW_GUIDE.md) for defensible résumé wording and a concise walkthrough.
+The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE). The [interview guide](INTERVIEW_GUIDE.md) provides résumé wording and a concise walkthrough.

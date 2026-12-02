@@ -8,6 +8,8 @@ Start with this everyday pain point. The useful outcome is an explainable monthl
 
 ## A two-minute demo
 
+Open the [public demo](https://finch-deviantecho.onrender.com) ahead of the interview: Render’s free web service sleeps after 15 idle minutes and may need about a minute to wake. [Hosting behavior](https://render.com/docs/free#spinning-down-on-idle).
+
 1. Open the fictional November 2026 workspace. Show the recorded balance, income/spending chart and recent transactions. Explain that the balance comes from entered records, not a bank connection.
 2. Open **Money review**. Ask “What changed in my spending, and what should I check first?” Run the review and point out whether the result is **live** or **guided**.
 3. Read the investigation trail. Open supporting transactions for a finding. The demo deliberately contains ambiguous and duplicate-looking records; do not present them as confirmed fraud or real savings.
@@ -27,7 +29,7 @@ If live AI is unavailable or quota-limited, say so and demonstrate the labeled d
 
 **Finance engine:** amounts use integer paise. Refunds reduce expenses; internal transfers do not count as income or spending. Bills use deterministic matching, and budget simulations operate on a copy.
 
-**Deployment:** a standalone Next.js Node server on Render with PostgreSQL and server-side model credentials. Check the current [validation record](VALIDATION.md) before claiming the public deployment has been verified.
+**Deployment:** a standalone Next.js Node server on Render with Neon PostgreSQL and server-side model credentials. Public API checks, a real tool-based review, and account/persistence checks passed for revision `1c4f425`. [GitHub CI passed](https://github.com/deviantecho/finch/actions/runs/46890919790); the [validation record](VALIDATION.md) distinguishes those checks from model-accuracy evaluation.
 
 ## Questions worth preparing for
 
@@ -47,17 +49,17 @@ If live AI is unavailable or quota-limited, say so and demonstrate the labeled d
 
 ## Defensible résumé bullets
 
-Use the deployment wording only after the live release is verified.
+The deployed release is verified. Use these bullets with the linked live demo and source repository:
 
-- Built Finch, a full-stack agentic finance workspace using Next.js, TypeScript and PostgreSQL, with expense imports, recurring-bill reconciliation, budgets and account-scoped persistence.
+- Built and deployed Finch, a full-stack agentic finance workspace using Next.js, TypeScript and PostgreSQL, with expense imports, recurring-bill reconciliation, budgets and account-scoped persistence.
 - Implemented a bounded LLM tool-calling workflow for spending investigation and budget simulation, backed by deterministic integer-money calculations, transaction evidence and visible execution traces.
 - Added salted password hashing, opaque session authentication, optimistic concurrency, persisted quotas and integration tests covering ledger correctness, import reconciliation and failure paths.
 
-After release verification, the first bullet may begin “Built and deployed.” Add only test counts and measurements from a current run. Synthetic demo cases do not establish model accuracy, user savings, prevented losses or production adoption.
+The documented automated run passed 48 tests; the deployed API and account/persistence runs each passed ten checks. Explain their scope if quoting those counts. Synthetic demo cases do not establish model accuracy, user savings, prevented losses or production adoption.
 
-## Be precise about authorship
+## Explain your implementation
 
-The current application uses standard open-source packages and application code developed and reworked for Finch. Earlier prototyping explored an expense-tracker foundation; the retained release replaced those functions and deployment scaffolding. Do not claim every dependency was written from scratch or that the project has independently certified clean-room provenance. Be ready to explain the current code and the decisions you made.
+Be ready to walk through the finance engine, agent loop, account boundaries and product decisions. Distinguish Finch's application implementation from the open-source libraries it uses: Next.js handles the framework, Recharts draws charts, `pg` connects to PostgreSQL, and the provider supplies the pretrained model. Explain what you built around those capabilities and how you tested it.
 
 ## Limitations to own
 
