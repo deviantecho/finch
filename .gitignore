@@ -32,6 +32,8 @@ yarn-error.log*
 *.pem
 
 # Checkout-local tool state
+/AGENTS.md
+/CLAUDE.md
 
 # Workspace scaffolding and publication archives
 /.agents/

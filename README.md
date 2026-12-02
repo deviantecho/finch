@@ -4,9 +4,9 @@ A personal-finance workspace that turns an expense ledger into an evidence-backe
 
 Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
 
-[Source](https://github.com/deviantecho/finch) · [Live demo](https://finch-deviantecho.onrender.com) · [Interview guide](INTERVIEW_GUIDE.md) · [Validation record](VALIDATION.md)
+[Source](https://github.com/deviantecho/finch) · [Live demo](https://finch-deviantecho.onrender.com) · [CI checks](https://github.com/deviantecho/finch/actions/workflows/ci.yml)
 
-**Live and verified:** Render serves the application with Neon PostgreSQL and a real OpenRouter tool-calling review. Application revision [`1c4f425`](https://github.com/deviantecho/finch/commit/1c4f4255e29c7958a8e12bb7e5c76debfb52b497) passed deployed API and account/persistence checks; [GitHub CI passed](https://github.com/deviantecho/finch/actions/runs/46890919790). See the [validation record](VALIDATION.md) for scope.
+The public application runs on Render with Neon PostgreSQL and OpenRouter tool-calling reviews.
 
 **First visit:** the free Render web service sleeps after 15 idle minutes and can take about a minute to wake. Allow it to load before starting a demo. Personal records live in Neon PostgreSQL, outside the web service filesystem. [Render free-service behavior](https://render.com/docs/free#spinning-down-on-idle).
 
@@ -150,10 +150,10 @@ node scripts/smoke-test.mjs http://localhost:5173
 
 `npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL.
 
-The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. See [VALIDATION.md](VALIDATION.md) for the verified release, observed results and test boundaries.
+The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. Automated provider tests use mocked responses; they do not measure model accuracy. Deployed database and provider behavior require separate smoke checks.
 
 ## Scope and source
 
 INR, manual/CSV records and monthly schedules are supported. Bank sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
 
-The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE). The [interview guide](INTERVIEW_GUIDE.md) provides résumé wording and a concise walkthrough.
+The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE).
