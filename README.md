@@ -1,0 +1,157 @@
+# Finch — Your money, in the clear
+
+A personal-finance workspace that turns an expense ledger into an evidence-backed money review. Track spending, plan category budgets, reconcile recurring bills, and ask a bounded AI agent to investigate what changed.
+
+Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
+
+[Source](https://github.com/deviantecho/finch) · [Deployment target](https://finch-deviantecho.onrender.com) · [Interview guide](INTERVIEW_GUIDE.md) · [Validation record](VALIDATION.md)
+
+**Deployment status:** the Render deployment is being prepared. The target URL above is not yet a verified live release in this documentation revision.
+
+## Try the product
+
+The **Demo** workspace starts with 74 fictional transactions across September–November 2026. November contains deliberately constructed examples: a food-spending increase, similar payments, an unclear merchant and unmatched confirmed bills. Demo edits stay in your browser.
+
+1. Open November 2026 and inspect recorded balance, cash flow and recent activity.
+2. Select **Review my money**. A live review uses model-selected tools when the server is configured; otherwise the interface clearly labels a rules-based guided review.
+3. Follow a finding to its underlying transactions and inspect the investigation trail.
+4. Try a question such as “What changes if my food budget is ₹6,000?” The agent previews a scenario; it does not save it.
+5. Use **My workspace** to create a Finch account and start a separate, empty personal ledger.
+
+The interface uses a warm-charcoal palette, copper accents, horizontal navigation, a large balance and cash-flow composition, responsive forms and a traceable review workflow.
+
+## Features
+
+- Transaction create/edit/delete, search and combined month/type/category filters.
+- Integer-paise money calculations with separate income, expense, refund and transfer semantics.
+- Recurring monthly category budgets, confirmed bill schedules and manually tracked savings goals.
+- CSV preview with explicit rejected rows and duplicate reconciliation; CSV export and validated JSON backup/restore.
+- Account-scoped PostgreSQL persistence with optimistic versions to reject stale writes.
+- Read-only AI tools for summaries, transaction evidence, recurring bills, month comparisons and budget scenarios.
+- Visible tool traces and deterministic findings alongside the generated explanation.
+- A self-contained fictional demo that works without a database or model key.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React + TypeScript workspace] --> API[Next.js Node API routes]
+  UI --> Demo[Browser-local fictional demo]
+  API --> Auth[Finch accounts + opaque sessions]
+  Auth --> PG[(PostgreSQL)]
+  API --> Ledger[Validated account ledger]
+  Ledger --> PG
+  API --> Agent[Bounded tool-calling loop]
+  Agent <--> Model[OpenRouter model provider]
+  Agent --> Tools[Read-only deterministic finance tools]
+  Tools --> Ledger
+```
+
+Next.js runs as a standalone Node application on Render. PostgreSQL stores users, hashed session tokens, JSONB workspaces and rate-limit buckets. Application tables use the `finch_` prefix. Schema initialization is idempotent and serialized with a PostgreSQL advisory lock.
+
+The model defaults to `google/gemini-3-flash-preview`, configurable through `OPENROUTER_MODEL`. This project orchestrates a pretrained model; it does not claim to train or fine-tune a financial model.
+
+### What makes the review agentic?
+
+The first model turn requests a financial-summary tool. Subsequent turns can choose investigation tools and use their results to decide the next step. The server executes the requested tools, sends their results back to the model, and records the successful steps. A final live answer is rejected unless a summary for the requested month was successfully computed.
+
+| Tool | Purpose |
+| --- | --- |
+| `get_financial_summary` | Compute trusted totals, balance, budget headroom and unmatched bills. |
+| `search_transactions` | Find evidence by month, category, type or merchant; return up to 40 records. |
+| `inspect_recurring_bills` | Inspect confirmed schedules and deterministic recurring-payment findings. |
+| `investigate_changes` | Compare calendar months and inspect category changes. |
+| `simulate_budget` | Preview changing one existing category budget without saving. |
+
+Execution is bounded to five provider requests, twelve total tool calls and four calls in one turn. Provider requests have a 30-second timeout, 1,600 output-token limit and bounded tool-result context. An elapsed-time check stops new rounds after 80 seconds. These controls bound work; they do not guarantee a fixed end-to-end latency.
+
+Tools cannot mutate the ledger, transfer money, cancel bills or contact anyone. Merchant descriptions are treated as untrusted data. Deterministic totals provide evidence, but the model can still explain that evidence incorrectly.
+
+### Money and data semantics
+
+Amounts are positive integer paise; transaction type determines direction. Refunds reduce spending. Transfers between the accounts tracked together do not change consolidated income, spending or balance. Opening balance precedes recorded history. The displayed balance includes history through the selected month and is not a live bank balance.
+
+Unmatched bills are confirmed schedules without enough matching transaction evidence. They may reflect incomplete records rather than missed payments. Matching uses merchant/category heuristics, allocates a payment once and accounts for refunds. Budgets repeat across months. Goal progress is separate bookkeeping and never moves money.
+
+CSV accepts `YYYY-MM-DD` or `DD/MM/YYYY` dates. Prefer explicit `Type` with positive `Amount`; without Type, negative amounts are expenses and nonnegative amounts are income. Imports use IDs or normalized date/type/amount/merchant fingerprints for duplicate candidates. Identical genuine purchases can be skipped; review the preview and add those manually. Files are bounded at 5 MB/10,000 transactions; the server additionally limits JSON requests to 1.5 MB, so some large personal-workspace imports require a smaller dataset.
+
+## Local setup
+
+Requires **Node.js 24** and npm. PostgreSQL and OpenRouter credentials are optional for the fictional demo.
+
+```sh
+npm ci
+```
+
+Copy `.env.example` to `.env.local`, then run:
+
+```sh
+npm run dev
+```
+
+Open **http://localhost:5173**. Next.js loads `.env.local` for development. Never commit the populated file.
+
+| Configuration | Available behavior |
+| --- | --- |
+| No `DATABASE_URL` | Browser demo, local edits/imports/exports and guided reviews. Personal accounts unavailable. |
+| `DATABASE_URL` only | Accounts and durable personal workspaces; guided reviews. |
+| Database + `OPENROUTER_API_KEY` | Accounts, persistence and bounded live AI reviews. |
+
+Live AI requires the database even for anonymous demo reviews because its quotas are persisted there. `APP_URL`, when set, must match the exact browser origin (scheme, host and port). Leave it empty in development to derive the request origin; on Render set it to the public HTTPS URL. A `localhost`/`127.0.0.1` or port mismatch correctly rejects writes.
+
+Schema initialization runs on the first database request and when the production server starts. To initialize explicitly with a local environment file:
+
+```sh
+node --env-file=.env.local scripts/migrate-postgres.mjs
+```
+
+For a local standalone build:
+
+```sh
+npm run build
+node --env-file=.env.local scripts/start-node.mjs
+```
+
+The standalone server defaults to port 10000. Set `PORT` and `APP_URL` consistently if using that mode. Plain `npm start` expects configuration in the process environment, as supplied by Render; it does not itself load `.env.local`.
+
+## Accounts, privacy and limits
+
+Finch uses its own username/password accounts. Usernames are normalized lowercase; passwords require 12–128 characters and are stored as salted scrypt hashes. Sessions use random opaque tokens; only token hashes are stored in PostgreSQL. Production cookies are host-scoped, `Secure`, `HttpOnly` and `SameSite=Lax`, with a seven-day lifetime. Logout revokes the current session. This demo has **no password recovery**.
+
+Personal reads and writes derive ownership from the authenticated cookie, not a browser-supplied user ID. Writes require a matching Origin and JSON content type. Workspace updates include a version; an outdated version returns HTTP 409 instead of silently overwriting changes.
+
+Live personal reviews require explicit provider-sharing consent. Relevant ledger details and the question are sent to OpenRouter and the selected provider. Passwords and account identity are not included in model prompts. Guided checks make no model-provider call. Personal records are not end-to-end encrypted; this is not an audited banking system. Deleting workspace records clears finance data, not the account and password.
+
+Live-review quotas are five anonymous attempts per visitor/day, twenty authenticated attempts per account/day and one hundred globally/day. On Render, visitor identity uses the edge-provided address; on other hosts anonymous users share a quota. Counters use fixed UTC-day buckets in PostgreSQL. Failed provider attempts can consume allowance. Sign-in and registration have separate fixed-window throttles. These are application controls, not a guaranteed provider spending cap.
+
+## Deploy on Render
+
+Use a Node web service connected to this repository and a durable PostgreSQL database. Set:
+
+- Build command: `npm ci && npm run build`
+- Start command: `npm start`
+- Health-check path: `/api/health`
+- Runtime: Node 24
+- Environment: `DATABASE_URL`, `APP_URL`; optionally `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`
+
+Use the database provider's connection string and required TLS parameters. Keep credentials in the host's secret environment settings. The server binds to `0.0.0.0` and the host-supplied `PORT`; startup initializes the schema. The health endpoint checks process responsiveness, not database or model readiness. Confirm all three separately before presenting a deployment as fully working.
+
+## Verification
+
+```sh
+npm test
+npm run lint
+npm run typecheck
+npm run build
+node scripts/smoke-test.mjs http://localhost:5173
+```
+
+`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL.
+
+The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. See [VALIDATION.md](VALIDATION.md) for observed results and remaining release checks.
+
+## Scope and source
+
+INR, manual/CSV records and monthly schedules are supported. Bank sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
+
+The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE). The repository does not claim independently certified clean-room authorship or real-world model accuracy. See the [interview guide](INTERVIEW_GUIDE.md) for defensible résumé wording and a concise walkthrough.

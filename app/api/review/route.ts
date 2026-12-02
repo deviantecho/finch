@@ -1,0 +1,35 @@
+import { getAuthenticatedUser } from "@/lib/server/auth";
+import { storageConfigured } from "@/lib/server/database";
+import { validateState, reviewFinance, type FinanceState } from "@/lib/finance";
+import { runFinanceAgent } from "@/lib/server/agent";
+import { json, errorResponse, HttpError, readJSON, requireSameOrigin, requireReviewConsent, validMonth } from "@/lib/server/http";
+import { readWorkspace, reserveReview } from "@/lib/server/workspace";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(request: Request) {
+  try {
+    requireSameOrigin(request);
+    const body = await readJSON(request);
+    if (body.mode !== "demo" && body.mode !== "personal") throw new HttpError(400, "Choose a demo or personal workspace.");
+    const month = validMonth(body.month);
+    const question = body.question === undefined ? "Review my money this month: spending changes, upcoming bills and one useful next step." : body.question;
+    if (typeof question !== "string" || question.trim().length < 3 || question.length > 1500) throw new HttpError(400, "Ask a question between 3 and 1,500 characters.");
+    const user = await getAuthenticatedUser(request);
+    const liveAIConfigured = Boolean(process.env.OPENROUTER_API_KEY) && storageConfigured();
+    let state: FinanceState;
+    if (body.mode === "personal") {
+      if (!user) throw new HttpError(401, "Sign in to review your personal finances.");
+      requireReviewConsent(body.mode, body.consent, liveAIConfigured);
+      state = (await readWorkspace(user.userId)).state;
+    } else {
+      try { state = validateState(body.state); }
+      catch { throw new HttpError(400, "The demo data is invalid. Reset the demo and try again."); }
+    }
+    const report = reviewFinance(state, month);
+    if (!liveAIConfigured) return json({ mode: "guided", answer: `${report.summary}\n\n${report.findings.map(f => `${f.title}: ${f.detail}`).join("\n\n")}\n\nThis is a rules-based review. Live AI is not configured.`, steps: report.tools, findings: report.findings });
+    await reserveReview(request, user?.userId ?? null);
+    return json(await runFinanceAgent({ state, month, question: question.trim(), apiKey: process.env.OPENROUTER_API_KEY!, model: process.env.OPENROUTER_MODEL }));
+  } catch (error) { return errorResponse(error); }
+}
