@@ -40,6 +40,8 @@ The interface uses light blue surfaces, navy accents and a sidebar, a large bala
 
 Finch opens to **Ask Finch**. Ask what you spent, what bills are due or how much remains in a budget. Tell Finch what you spent or what monthly limit or bill you want to add. Finch asks for missing details and shows a draft to approve. You can also start from a quick reply.
 
+For a one-off budget, try “Help me plan a budget for travel.” Finch asks for a spending cap, accepts an optional date and drafts a suggested split. You can save the total as a savings goal.
+
 Choose **New plan** for a new objective. Finch brings forward saved income assumptions and spending preferences. Previously approved ledger records stay in place. Answer in your own words or choose **Draft from my ledger** to skip ahead.
 
 Finch uses up to three recent completed calendar months, known bills, and spending recorded so far this month. It compares the proposed category limits and goal pace with the income you chose. When spending history is incomplete, it labels headroom as unknown. Possible bills require consistent payment evidence across three months. Category suggestions show similar payments from the ledger. Check the supporting records and approve the updates you want to apply together.

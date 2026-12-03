@@ -865,30 +865,3 @@ input[type='checkbox'] { accent-color: var(--brand); }
   .planning-action-row { grid-template-columns: auto minmax(0, 1fr); gap: .18rem .52rem; }
   .planning-action-row b { grid-column: 2; text-align: left; }
 }
-
-.chat-layout { grid-template-columns: minmax(0, 2.4fr) minmax(15rem, 1fr); }
-.chat-panel { min-width: 0; }
-.chat-toolbar, .chat-composer { padding: clamp(.8rem, 2vw, 1.25rem); }
-.chat-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .75rem; border-bottom: 1px solid var(--line); }
-.chat-toolbar-actions, .chat-starters { display: flex; flex-wrap: wrap; gap: .4rem; }
-.chat-log { position: relative; display: flex; flex-direction: column; gap: .85rem; min-height: min(23rem, 44dvh); max-height: clamp(17rem, 54dvh, 40rem); overflow: auto; overscroll-behavior-y: contain; padding: clamp(.8rem, 2.5vw, 1.55rem); scrollbar-gutter: stable; }
-.chat-message { flex: none; max-width: min(100%, 44rem); align-self: flex-start; padding: .65rem .82rem; border-radius: .85rem .85rem .85rem .24rem; font-size: .87rem; line-height: 1.65; overflow-wrap: anywhere; }
-.chat-message p { margin: 0; white-space: pre-wrap; }
-.chat-message strong + p { margin-top: .24rem; }
-.chat-message small { display: block; margin-top: .3rem; color: var(--muted); }
-.chat-finch { background: #f0f6fe; }
-.chat-user { align-self: flex-end; max-width: min(88%, 41rem); background: var(--brand-deep); color: var(--paper); border-radius: .85rem .85rem .24rem .85rem; }
-.chat-working { display: flex; gap: .45rem; align-items: center; }
-.chat-action { border: 1px solid var(--line); }
-.chat-plan-preview { flex: none; }
-.chat-plan-preview .panel { box-shadow: none; }
-.chat-composer { display: grid; gap: .45rem; border-top: 1px solid var(--line); }
-.chat-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: end; }
-.chat-entry .textarea { width: 100%; min-height: 3.15rem; max-height: 9rem; resize: vertical; }
-.chat-entry > .btn { min-height: 2.75rem; padding-inline: .85rem; }
-.chat-composer-footer { display: flex; align-items: start; flex-wrap: wrap; justify-content: space-between; gap: .4rem; }
-.chat-consent { margin: 0; }
-@media (max-width: 48rem) {
-  .chat-layout { grid-template-columns: minmax(0, 1fr); }
-  .chat-log { min-height: min(12rem, 27dvh); max-height: clamp(9rem, 33dvh, 19rem); }
-}

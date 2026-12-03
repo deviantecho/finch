@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CalendarDays, Check, ChevronLeft, ListChecks, LoaderCircle, Plus, Send, ShieldCheck, Target, Wallet } from 'lucide-react';
+import { ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronLeft, ListChecks, LoaderCircle, Plane, Plus, ScanLine, ShieldCheck, Sparkles, Target, Wallet } from 'lucide-react';
 import { applyLedgerDraft, parseLedgerTurn, type LedgerTurnDraft } from '@/lib/chat-ledger';
 import { answerLedgerQuestion } from '@/lib/chat-insights';
 import { ReviewAnswer } from './review-answer';
-import { money, type FinanceState, type Finding, type PlanProfile } from '@/lib/finance';
+import { money, normalizeDescription, type FinanceState, type Finding, type PlanProfile } from '@/lib/finance';
 import { applyMoneyPlan, buildMoneyPlan, draftCashFlow, planActionFinding, type MoneyPlan, type PlanAction } from '@/lib/money-plan';
 import { interpretPlanReply, nextPlanQuestion, PRIORITY_LABELS, type PlanQuestion } from '@/lib/plan-intake';
+import { advancePurposeBudget, purposeBudgetBreakdown, purposeBudgetPrompt, startPurposeBudget, type PurposeBudget } from '@/lib/chat-purpose';
+import { Modal } from './modal';
 
 type Props = {
   state: FinanceState;
@@ -127,10 +129,10 @@ function PlanDraft({ plan, profile, selected, display, busy, onToggle, onEdit, o
         <button className="btn btn-secondary btn-small" onClick={onEdit}><ChevronLeft size={15} aria-hidden="true" /> Update answers</button>
       </div>
       <dl className="planning-metrics"><div><dt>Monthly income</dt><dd>{plan.income === null ? 'Unknown' : display(plan.income)}</dd></div>
-        <div><dt>Planned spending</dt><dd>{display(cash.spending)}</dd></div>
-        <div><dt>{cash.headroom !== null && cash.headroom < 0 ? 'Planned shortfall' : 'Room after spending'}</dt><dd className={cash.headroom !== null && cash.headroom < 0 ? 'planning-negative' : undefined}>{cash.headroom === null ? 'Unknown' : display(Math.abs(cash.headroom))}</dd></div>
+        <div><dt>{plan.spendingMonths ? 'Planned spending' : 'Spending recorded so far'}</dt><dd>{display(plan.spendingMonths ? cash.spending : plan.recordedThisMonth)}</dd></div>
+        <div><dt>{cash.headroom !== null && cash.headroom < 0 ? 'Planned shortfall' : 'Room after spending'}</dt><dd className={cash.headroom !== null && cash.headroom < 0 ? 'planning-negative' : undefined}>{cash.headroom === null ? 'Needs more data' : display(Math.abs(cash.headroom))}</dd></div>
       </dl>
-      <p className="field-help">{plan.canEstimate ? 'An estimate from recent records, known bills and the limits selected below. Check for expenses outside Finch.' : 'Income and completed spending history are needed to estimate room for savings. You can still review the draft changes.'}</p>
+      <p className="field-help">{plan.canEstimate ? 'An estimate from recent records, known bills and the limits selected below. Check for expenses outside Finch.' : plan.spendingMonths ? 'Add a monthly income figure to estimate room for savings.' : 'Finch needs spending history from a completed month to estimate room for savings.'}</p>
       {goal && <div className="planning-goal"><span className="agent-mark"><Target size={18} aria-hidden="true" /></span><div><h3>{goal.name}</h3>
         <p>{goal.remaining === 0 ? 'You’ve reached your recorded target.' : goal.monthly === null ? `${display(goal.remaining)} left toward this goal. Choose a future target month for a monthly pace.` : `${display(goal.monthly)} a month through ${period(goal.targetMonth!)}.`}</p>
         {goalGap !== null && goalGap > 0 && <p className="planning-negative">This draft needs another {display(goalGap)} a month to cover spending and that saving pace. Try a later target month or review flexible limits below.</p>}
@@ -175,13 +177,10 @@ function PlanDraft({ plan, profile, selected, display, busy, onToggle, onEdit, o
 
 
 const starterPrompts = [
-  { label: 'Log an expense', request: 'Log an expense' },
-  { label: 'Plan my budgets', request: 'Plan my budgets' },
-  { label: 'Set a budget', request: 'Set a budget' },
-  { label: 'Add a recurring bill', request: 'Add a recurring bill' },
+  { label: 'Log an expense', detail: 'Add a recent purchase', request: 'Log an expense', icon: ScanLine },
+  { label: 'Plan a trip budget', detail: 'Break down a travel budget', request: 'Help me plan a budget for travel', icon: Plane },
+  { label: 'Plan monthly budgets', detail: 'Use your spending history', request: 'Plan my budgets', icon: Wallet },
 ];
-
-const welcome = 'Hi, I’m Finch. Tell me what you spent, ask about your money, or start a plan. I’ll prepare any changes for you to review.';
 const asksForPlan = (reply: string) => /^(?:please\s+)?(?:new plan|(?:start|create|build|make|draft)\s+(?:a |my |another )?(?:money |monthly |budget )?plan|plan (?:my money|my month|my budgets)|(?:help me )?plan (?:a budget|my budget|for\b)|(?:help me )?(?:set(?: up)?|make|suggest|recommend)\s+(?:my |some |monthly )?budgets)\b/i.test(reply)
   || /\b(?:want to|need to|help me)\s+save\b[^.!?]{0,90}\bfor\b/i.test(reply);
 const asksForRead = (reply: string) => /^(?:how|what|where|which|when|why|show|check|review|compare|do i|can i afford|did i|tell me|am i|are my|is my|any bills|and)\b/i.test(reply);
@@ -196,6 +195,8 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const [editing, setEditing] = useState<PlanQuestion | null>(null);
   const [forcedDraft, setForcedDraft] = useState(false);
   const [ledgerDraft, setLedgerDraft] = useState<LedgerTurnDraft | null>(null);
+  const [purposeDraft, setPurposeDraft] = useState<PurposeBudget | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
   const [selection, setSelection] = useState<Record<string, boolean>>({});
   const [answer, setAnswer] = useState('');
   const [choices, setChoices] = useState<string[]>([]);
@@ -208,21 +209,28 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const textarea = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const tail = useRef<HTMLDivElement>(null);
-  const preview = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => request.current?.abort(), []);
   const plan = useMemo(() => buildMoneyPlan(state, profile, asOf), [state, profile, asOf]);
-  const question = planning && !ledgerDraft ? editing ?? nextPlanQuestion(profile, skipped) : null;
-  const showDraft = planning && !ledgerDraft && (forcedDraft || question === null);
+  const question = planning && !ledgerDraft && !purposeDraft ? editing ?? nextPlanQuestion(profile, skipped) : null;
+  const showDraft = planning && !ledgerDraft && !purposeDraft && (forcedDraft || question === null);
   const activePrompt = question && !showDraft ? questionText(question, profile, plan.typicalIncome, value => money(value, state.currency)) : null;
+  const purposePrompt = purposeDraft ? purposeBudgetPrompt(purposeDraft) : '';
+  const purposeSplit = purposeDraft?.total === undefined ? [] : purposeBudgetBreakdown(purposeDraft);
+  const showWelcome = !messages.length && !planning && !ledgerDraft && !purposeDraft;
   const locked = busy || reading;
   const display = (value: number) => money(value, state.currency);
   const selected = new Set(plan.actions.filter(action => selection[action.id] ?? (action.kind === 'goal' && !action.existingId || action.kind === 'budget' && action.previous === null)).map(action => action.id));
 
   useEffect(() => {
-    const end = showDraft ? preview.current : tail.current;
-    if (visible && log.current && end) log.current.scrollTop = end.offsetTop - 12;
-  }, [visible, messages, question, ledgerDraft, showDraft, reading]);
+    const transcript = log.current;
+    if (!visible || !transcript) return;
+    const stageBox = stage.current?.getBoundingClientRect();
+    if (showWelcome) transcript.scrollTop = 0;
+    else if (stageBox && !reading) transcript.scrollTop += stageBox.top - transcript.getBoundingClientRect().top - 20;
+    else if (tail.current) transcript.scrollTop = transcript.scrollHeight;
+  }, [visible, messages, question, ledgerDraft, purposeDraft, showDraft, showWelcome, reading]);
 
   function addMessage(actor: ChatReply['actor'], text: string, evidence?: Finding, markdown = false) {
     setMessages(previous => [...previous.slice(-39), { id: (previous.at(-1)?.id ?? 0) + 1, actor, text, evidence, markdown }]);
@@ -237,6 +245,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     setChoices(next.protectedCategories ?? []);
     setSelection({});
     setLedgerDraft(null);
+    setPurposeDraft(null);
     setForcedDraft(displayDraft);
     setNotice('');
   }
@@ -324,11 +333,39 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     }
   }
 
+  async function savePurposeGoal() {
+    if (locked || !purposeDraft?.total || purposePrompt) return;
+    const name = title(purposeDraft.purpose) + ' budget';
+    if (state.goals.some(goal => normalizeDescription(goal.name) === normalizeDescription(name))) {
+      setNotice('A goal named ' + name + ' is already saved. You can update it in Savings goals.');
+      return;
+    }
+    const targetMonth = purposeDraft.timing
+      ? interpretPlanReply('by ' + purposeDraft.timing, 'target', { priority: 'saving' }, state.currency, today.slice(0, 7)).goalMonth
+      : undefined;
+    const goal = { id: crypto.randomUUID(), name, target: purposeDraft.total, saved: 0, ...(targetMonth ? { targetMonth } : {}) };
+    if (await onSave({ ...state, goals: [...state.goals, goal] }, 'Savings goal saved', name + ' from Ask Finch.')) {
+      setPurposeDraft(null);
+      addMessage('finch', name + ' is now in Savings goals with a target of ' + display(goal.target) + '.');
+    }
+  }
+
   async function send(value: string) {
     const reply = value.trim();
     if (!reply || locked || request.current) return;
     setAnswer('');
     setNotice('');
+    if (purposeDraft?.total && /^(?:save (?:this |it )?(?:as )?(?:a )?(?:savings )?goal)[.!]?$/i.test(reply)) {
+      addMessage('user', reply);
+      await savePurposeGoal();
+      return;
+    }
+    if (purposeDraft && /^(?:cancel|discard)(?: (?:this|the|my))?(?: budget| draft)?[.!]?$/i.test(reply)) {
+      setPurposeDraft(null);
+      addMessage('user', reply);
+      addMessage('finch', 'Budget draft discarded.');
+      return;
+    }
     if (ledgerDraft?.ready && /^(?:save(?: it| draft| this)?|confirm|yes,? save it)[.!]?$/i.test(reply)) {
       addMessage('user', reply);
       await saveLedgerDraft();
@@ -346,6 +383,14 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       return;
     }
 
+    const scoped = startPurposeBudget(reply, state.currency);
+    if (scoped) {
+      if (planning) { setPlanning(false); setPlanPaused(true); }
+      setLedgerDraft(null);
+      setPurposeDraft(scoped);
+      addMessage('user', reply);
+      return;
+    }
     const planRequest = asksForPlan(reply) && (!activePrompt || /^(?:please\s+)?(?:new plan|start (?:a |another )?(?:money )?plan)\b/i.test(reply));
     if (planRequest) {
       const { incomeMode, monthlyIncome, protectedCategories } = state.planProfile ?? {};
@@ -356,7 +401,17 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       return;
     }
     const draft = !asksForRead(reply) ? parseLedgerTurn(reply, state, today, ledgerDraft ?? undefined) : null;
+    if (purposeDraft && !asksForRead(reply) && !draft) {
+      const updated = advancePurposeBudget(purposeDraft, reply);
+      if (purposePrompt || JSON.stringify(updated) !== JSON.stringify(purposeDraft)) {
+        if (purposePrompt) addMessage('finch', purposePrompt);
+        addMessage('user', reply);
+        setPurposeDraft(updated);
+        return;
+      }
+    }
     if (draft) {
+      setPurposeDraft(null);
       if (ledgerDraft && !ledgerDraft.ready && ledgerDraft.kind === draft.kind) addMessage('finch', ledgerDraft.prompt);
       setLedgerDraft(draft);
       addMessage('user', reply);
@@ -408,43 +463,80 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     addMessage('finch', 'Try asking how much you spent in a category, what bills are due, or how much is left in a budget. To make a change, tell me what you’d like to log or set.');
   }
 
-  return <div className="planning-layout chat-layout">
-    <section className="panel chat-panel" aria-label="Chat with Finch">
-      <header className="chat-toolbar">
-        <div className="planning-interview-heading"><span className="finch-mark" aria-hidden="true" /><div><strong>Finch</strong><p className="panel-subtitle">Your finance assistant</p></div></div>
-        <div className="chat-toolbar-actions">
-          {planPaused ? <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setPlanning(true); setPlanPaused(false); }}>Continue plan</button>
-            : state.planProfile && <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => resetPlan(state.planProfile!, true)}>Saved plan</button>}
-          <button type="button" className="btn btn-secondary btn-small" disabled={locked} onClick={newPlan}><Plus size={15} aria-hidden="true" /> New plan</button>
-        </div>
-      </header>
-      <div className="chat-log" ref={log} role="log" aria-label="Conversation" tabIndex={0}>
-        <div className="chat-message chat-finch"><p>{welcome}</p></div>
-        {messages.map(item => <div className={'chat-message chat-' + item.actor} key={item.id}>
-          <span className="sr-only">{item.actor === 'finch' ? 'Finch' : 'You'}. </span>
-          {item.markdown ? <ReviewAnswer answer={item.text} /> : <p>{item.text}</p>}
-          {item.evidence && <button className="evidence-link" onClick={() => onEvidence(item.evidence!)}>See transactions <ArrowRight size={13} aria-hidden="true" /></button>}
-        </div>)}
-        {!messages.length && !planning && !ledgerDraft && <div className="chat-starters" role="group" aria-label="Suggested messages">
-          {starterPrompts.map(item => <button key={item.request} type="button" className="btn btn-secondary btn-small" disabled={locked} onClick={() => void send(item.request)}>{item.label}</button>)}
-          <button type="button" className="btn btn-secondary btn-small" disabled={locked} onClick={() => void send(mode === 'demo' ? 'How much did I spend in ' + period(plan.referenceMonth) + '?' : 'How much did I spend this month?')}>Review my spending</button>
-        </div>}
-        {ledgerDraft && <div className="chat-message chat-finch chat-action" aria-live="polite">
-          <strong>{ledgerDraft.ready ? 'Review this draft' : ledgerDraft.kind === 'bill' ? 'Recurring bill draft' : title(ledgerDraft.kind) + ' draft'}</strong>
-          <p>{ledgerDraft.ready && ledgerDraft.summary ? ledgerDraft.summary : ledgerDraft.prompt}</p>
-          {ledgerDraft.ready && ledgerDraft.summary && ledgerDraft.prompt !== ledgerDraft.summary && <small>{ledgerDraft.prompt}</small>}
-          <div className="planning-options">
-            {ledgerDraft.ready && <button className="btn btn-primary btn-small" disabled={locked} onClick={() => void saveLedgerDraft()}><Check size={15} aria-hidden="true" /> Save draft</button>}
-            <button className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setLedgerDraft(null); setNotice(''); addMessage('finch', 'Draft discarded.'); }}>Discard draft</button>
+  return <section className="ask-finch" aria-label="Chat with Finch">
+    <header className="chat-toolbar">
+      <div className="chat-toolbar-title">
+        <span className="finch-mark" aria-hidden="true" />
+        <h1 className="chat-toolbar-name">Ask Finch</h1>
+      </div>
+      <div className="chat-toolbar-actions">
+        <button type="button" className="chat-icon-button chat-context-toggle" title="Ledger context" aria-label="Ledger context" aria-haspopup="dialog" aria-expanded={contextOpen} onClick={() => setContextOpen(true)}><ListChecks size={18} aria-hidden="true" /></button>
+        {planPaused ? <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setPurposeDraft(null); setLedgerDraft(null); setPlanning(true); setPlanPaused(false); }}>Continue plan</button>
+          : state.planProfile && <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => resetPlan(state.planProfile!, true)}>Saved plan</button>}
+        <button type="button" className="btn btn-secondary btn-small" disabled={locked} onClick={newPlan}><Plus size={16} aria-hidden="true" /> New plan</button>
+      </div>
+    </header>
+    <div className="chat-log" ref={log} role="log" aria-label="Conversation" tabIndex={0}>
+      <div className={'chat-thread' + (showWelcome ? ' chat-thread-empty' : '')}>
+        {showWelcome && <div className="chat-empty">
+          <div className="chat-empty-mark"><span className="finch-mark" aria-hidden="true" /></div>
+          <h2>What’s on your mind?</h2>
+          <p>Ask about your money, make a plan, or record a change.</p>
+          <div className="chat-starters" role="group" aria-label="Suggested messages">
+            {starterPrompts.map(({ request: prompt, label, detail, icon: Icon }) => <button key={prompt} type="button" className="chat-starter" disabled={locked} onClick={() => void send(prompt)}>
+              <span className="chat-starter-icon"><Icon size={17} aria-hidden="true" /></span>
+              <span><strong>{label}</strong><small>{detail}</small></span><ArrowUpRight size={15} aria-hidden="true" />
+            </button>)}
+            <button type="button" className="chat-starter" disabled={locked} onClick={() => void send(mode === 'demo' ? 'How much did I spend in ' + period(plan.referenceMonth) + '?' : 'How much did I spend this month?')}>
+              <span className="chat-starter-icon"><ListChecks size={17} aria-hidden="true" /></span>
+              <span><strong>Review my spending</strong><small>See where my money went</small></span><ArrowUpRight size={15} aria-hidden="true" />
+            </button>
           </div>
         </div>}
-        {activePrompt && <div className="chat-interview">
+        {messages.map(item => <div className={'chat-message chat-' + item.actor} key={item.id}>
+          {item.actor === 'finch' && <span className="chat-avatar finch-mark" aria-hidden="true" />}
+          <div className="chat-content">
+            <span className="sr-only">{item.actor === 'finch' ? 'Finch' : 'You'}. </span>
+            {item.markdown ? <ReviewAnswer answer={item.text} /> : <p>{item.text}</p>}
+            {item.evidence && <button className="evidence-link" onClick={() => onEvidence(item.evidence!)}>See transactions <ArrowRight size={13} aria-hidden="true" /></button>}
+          </div>
+        </div>)}
+        {ledgerDraft && <div ref={stage} className="chat-message chat-finch">
+          <span className="chat-avatar finch-mark" aria-hidden="true" />
+          <div className="chat-content chat-action">
+            <strong>{ledgerDraft.ready ? 'Review this draft' : ledgerDraft.kind === 'bill' ? 'Recurring bill draft' : title(ledgerDraft.kind) + ' draft'}</strong>
+            <p>{ledgerDraft.ready && ledgerDraft.summary ? ledgerDraft.summary : ledgerDraft.prompt}</p>
+            <div className="planning-options">
+              {ledgerDraft.ready && <button className="btn btn-primary btn-small" disabled={locked} onClick={() => void saveLedgerDraft()}><Check size={15} aria-hidden="true" /> Save draft</button>}
+              <button className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setLedgerDraft(null); setNotice(''); addMessage('finch', 'Draft discarded.'); }}>Discard draft</button>
+            </div>
+          </div>
+        </div>}
+        {purposeDraft && <div ref={stage} className="chat-message chat-finch">
+          <span className="chat-avatar finch-mark" aria-hidden="true" />
+          <div className="chat-content chat-purpose-card" data-purpose-total={purposeDraft.total}>
+            <div className="chat-purpose-heading">
+              <div><span className="chat-purpose-kicker">Budget draft</span><h2>{title(purposeDraft.purpose)} budget</h2></div>
+              {!purposePrompt && purposeDraft.total !== undefined && <strong>{display(purposeDraft.total)}</strong>}
+            </div>
+            {purposePrompt ? <p>{purposePrompt}</p> : <>
+              {purposeDraft.timing && <p className="field-help">Timing · {/^\d{4}-\d{2}$/.test(purposeDraft.timing) ? period(purposeDraft.timing) : purposeDraft.timing}</p>}
+              <p className="field-help">Suggested split of your total. Adjust it around the costs you expect.</p>
+              <dl>{purposeSplit.map(item => <div key={item.label} data-purpose-amount={item.amount}><dt>{item.label}</dt><dd>{display(item.amount)}</dd></div>)}</dl>
+            </>}
+            <div className="planning-options">
+              {!purposePrompt && <button type="button" className="btn btn-primary btn-small" disabled={locked} onClick={() => void savePurposeGoal()}><Target size={15} aria-hidden="true" /> Save as savings goal</button>}
+              <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setPurposeDraft(null); setNotice(''); addMessage('finch', 'Budget draft discarded.'); }}>Discard budget</button>
+            </div>
+          </div>
+        </div>}
+        {activePrompt && <div ref={stage} className="chat-interview">
           {editing && <div className="planning-edit-field">
             <label className="field"><span className="label">Answer to update</span><select className="select" value={editing} disabled={locked} onChange={event => { setEditing(event.target.value as PlanQuestion); setAnswer(''); }}>
               {Object.entries(answerLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select></label><button className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setForcedDraft(true); setEditing(null); }}>Back to draft</button>
           </div>}
-          <div className="chat-message chat-finch" aria-live="polite"><strong id="planner-question">{activePrompt.title}</strong><p>{activePrompt.detail}</p></div>
+          <div className="chat-message chat-finch"><span className="chat-avatar finch-mark" aria-hidden="true" /><div className="chat-content"><strong id="planner-question">{activePrompt.title}</strong><p>{activePrompt.detail}</p></div></div>
           <div className="planning-options" role="group" aria-label="Planning replies">
             {question === 'priority' && Object.entries(PRIORITY_LABELS).map(([priority, label]) => <button type="button" className="btn btn-secondary btn-small" key={priority} disabled={locked} onClick={() => choose(label, { priority: priority as PlanProfile['priority'] })}>{label}</button>)}
             {question === 'goal' && state.goals.slice(0, 3).map(goal => <button type="button" className="btn btn-secondary btn-small" key={goal.id} disabled={locked} onClick={() => choose(goal.name, { goalName: goal.name, goalTarget: goal.target, goalMonth: goal.targetMonth })}>{goal.name}</button>)}
@@ -460,25 +552,27 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
             <button className="btn btn-ghost btn-small" type="button" disabled={locked} onClick={() => setForcedDraft(true)}>Draft from my ledger <ArrowRight size={15} aria-hidden="true" /></button>
           </div>
         </div>}
-        {showDraft && <div ref={preview} className="chat-plan-preview"><PlanDraft {...{ plan, profile, selected, display, busy: locked, onEvidence, onTransactions }}
+        {showDraft && <div ref={stage} className="chat-plan-preview"><PlanDraft {...{ plan, profile, selected, display, busy: locked, onEvidence, onTransactions }}
           onToggle={id => setSelection(previous => ({ ...previous, [id]: !selected.has(id) }))}
           onEdit={() => { setForcedDraft(false); setEditing('priority'); textarea.current?.focus({ preventScroll: true }); }} onSave={() => void savePlan()} /></div>}
-        {reading && <div className="chat-message chat-finch chat-working" role="status"><LoaderCircle size={17} className="spinner" aria-hidden="true" /> Finch is working on your reply</div>}
-        {notice && <div className="chat-message chat-finch" role="alert">{notice}</div>}
+        {reading && <div className="chat-message chat-finch chat-working" role="status"><span className="chat-avatar finch-mark" aria-hidden="true" /><span className="chat-content"><LoaderCircle size={16} className="spinner" aria-hidden="true" /> Working on your reply</span></div>}
+        {notice && <div className="chat-status" role="alert">{notice}</div>}
         <div ref={tail} />
       </div>
-      <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(answer); }}>
-        <div className="chat-entry">
-          <textarea ref={textarea} aria-label="Message Finch" className="textarea" maxLength={500} rows={2} value={answer} disabled={locked} placeholder="Message Finch" onChange={event => setAnswer(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(answer); } }} />
-          <button type="submit" className="btn btn-primary" aria-label="Send message" disabled={locked || !answer.trim()}><Send size={17} aria-hidden="true" /></button>
+    </div>
+    <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(answer); }}>
+      <div className="chat-entry">
+        <textarea ref={textarea} aria-label="Message Finch" className="textarea" maxLength={500} rows={2} value={answer} disabled={locked} placeholder="Message Finch" onChange={event => setAnswer(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(answer); } }} />
+        <div className="chat-entry-actions">
+          {canUseAI ? <button type="button" className="chat-mode-toggle" disabled={locked} aria-pressed={aiConsent} aria-describedby="chat-mode-description" onClick={() => setAIConsent(previous => !previous)}><Sparkles size={14} aria-hidden="true" /> AI replies <span className="sr-only">via OpenRouter</span></button> : <span />}
+          <button type="submit" className="btn btn-primary chat-send" aria-label="Send message" disabled={locked || !answer.trim()}><ArrowUp size={19} aria-hidden="true" /></button>
         </div>
-        <div className="chat-composer-footer">
-          {canUseAI && <label className="check-label chat-consent"><input type="checkbox" disabled={locked} checked={aiConsent} onChange={event => setAIConsent(event.target.checked)} /> Allow OpenRouter for replies and relevant records when asking questions</label>}
-          <span className="field-help">You approve ledger changes.</span>
-        </div>
-      </form>
-    </section>
-    <PlanningContext {...{ plan, profile, display }} />
-  </div>;
+      </div>
+      <div className="chat-composer-footer">
+        <span className="field-help" id="chat-mode-description">{canUseAI && aiConsent ? 'AI replies can send your question and relevant records to OpenRouter.' : 'You approve any changes to your ledger.'}</span>
+      </div>
+    </form>
+    {contextOpen && visible && <Modal title="Ledger context" className="chat-context-drawer" onClose={() => setContextOpen(false)}><PlanningContext {...{ plan, profile, display }} /></Modal>}
+  </section>;
 }

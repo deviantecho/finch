@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
+import "./ask-finch.css";
 
 const manrope = localFont({
   src: "./fonts/manrope-latin.woff2",

@@ -199,7 +199,9 @@ export function buildMoneyPlan(state: FinanceState, profile: PlanProfile, asOf: 
   const topCategories = [...usual.entries()].map(([category, typical]) => ({ category, amount: typical || Math.max(0, current.spending.get(category) ?? 0) }))
     .filter(row => row.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 4);
   return { month, referenceMonth, historyMonths: context.historyMonths, transactionCount: context.transactions.length,
-    typicalIncome, incomeMonths: context.incomeMonths, spendingMonths, income, canEstimate, projectedSpending, observedReference, rows, goal, topCategories, bills, findings, habits, actions };
+    typicalIncome, incomeMonths: context.incomeMonths, spendingMonths, income, canEstimate, projectedSpending,
+    recordedThisMonth: [...current.spending.values()].reduce((total, amount) => total + amount, 0),
+    observedReference, rows, goal, topCategories, bills, findings, habits, actions };
 }
 
 export type MoneyPlan = ReturnType<typeof buildMoneyPlan>;
