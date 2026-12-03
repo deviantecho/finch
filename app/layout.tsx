@@ -1,14 +1,21 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
 import "./globals.css";
 
+const manrope = localFont({
+  src: "./fonts/manrope-latin.woff2",
+  weight: "400 800",
+  display: "swap",
+  variable: "--font-manrope",
+});
+
 export const metadata: Metadata = {
-  title: "Finch — Your money, in the clear",
+  title: "Finch — Personal finance workspace",
   description: "Your personal finance workspace. Track expenses, plan budgets, stay ahead of bills, and investigate your spending with an AI money review.",
-  icons: {
-    icon: "/favicon.svg",
-    shortcut: "/favicon.svg",
-  },
+  icons: { icon: "/favicon.svg?v=2", apple: "/favicon.svg?v=2" },
 };
+
+export const viewport: Viewport = { themeColor: "#eff4ef", colorScheme: "light" };
 
 export default function RootLayout({
   children,
@@ -16,7 +23,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={manrope.variable}>
       <body className="antialiased">{children}</body>
     </html>
   );

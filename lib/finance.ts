@@ -6,7 +6,11 @@ export interface Goal { id: string; name: string; target: number; saved: number 
 export interface Audit { id: string; date: string; action: string; detail: string }
 export interface FinanceState { transactions: Transaction[]; budgets: Budget[]; bills: Bill[]; goals: Goal[]; audit: Audit[]; currency: 'INR'; openingBalance: number }
 export const CATEGORIES = ['food', 'shopping', 'transport', 'housing', 'subscriptions', 'health', 'education', 'entertainment', 'other', 'salary', 'freelance'];
-export const CATEGORY_COLORS: Record<string, string> = { food: '#f59b70', shopping: '#a58ad4', transport: '#81b6cd', housing: '#93a88b', subscriptions: '#c9ad73', health: '#cf8b98', education: '#8396c9', entertainment: '#be94b0', other: '#96a1aa', salary: '#4a9276', freelance: '#64b2a5' };
+export const CATEGORY_COLORS: Record<string, string> = {
+  food: '#39775f', shopping: '#98634b', transport: '#417b8e', housing: '#668047',
+  subscriptions: '#78658d', health: '#9a5570', education: '#526c94', entertainment: '#9b6d35',
+  other: '#63736b', salary: '#357451', freelance: '#53798a',
+};
 const MAX_MONEY = 100_000_000_000;
 export const emptyState = (): FinanceState => ({ transactions: [], budgets: [], bills: [], goals: [], audit: [], currency: 'INR', openingBalance: 0 });
 
