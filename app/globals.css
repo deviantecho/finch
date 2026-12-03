@@ -61,6 +61,194 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{
 @media(max-width:700px){.page-heading p{font-size:13px}.transaction-table td,.transaction-table td.amount,.merchant-name{font-size:13px}.heading-actions .btn{font-size:12px}.agent-copy{font-size:13px}.wealth-metrics small{font-size:10px}.panel-header .btn-small{font-size:11px}.settings-row,.settings-row strong{font-size:13px}.data-note,.field-help{font-size:11px}.page-footer{font-size:10px}.balance-amount{overflow-wrap:anywhere}}
 .mobile-settings{display:none}@media(max-width:700px){.mobile-settings{display:inline-flex}}
 
-.modal .gmail-scan-status{margin-top:18px}
-.gmail-alert-sender{max-width:24ch;overflow-wrap:anywhere}
-.gmail-alert-fields{display:grid;gap:6px;min-width:124px}
+.modal.gmail-import-dialog {
+  --gmail-inset: clamp(1rem, 3vw, 1.6rem);
+  --gmail-rule: #e9d9c31f;
+  --gmail-muted: #b3a99c;
+  max-width: 47rem;
+  background: #292622;
+  border: 1px solid #ecd1ae26;
+  border-radius: 1.25rem;
+  box-shadow: 0 1.5rem 5rem #100e0b9c;
+  overflow: clip;
+}
+
+.gmail-import-dialog > .modal-header {
+  flex: 0 0 auto;
+  padding: .9rem var(--gmail-inset);
+  background: linear-gradient(110deg, #342e27, #2a2622 66%);
+  border-bottom-color: var(--gmail-rule);
+}
+
+.gmail-import-dialog .modal-title {
+  font-size: clamp(1.15rem, 3vw, 1.4rem);
+  font-weight: 600;
+  letter-spacing: -.035em;
+  line-height: 1.25;
+}
+
+.gmail-import-dialog > .modal-body {
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #706255 transparent;
+}
+
+.gmail-import-dialog > .modal-footer {
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem 1rem;
+  padding: .8rem var(--gmail-inset);
+  border-top-color: var(--gmail-rule);
+  background: #24211e;
+}
+
+.gmail-import-dialog .btn {
+  min-height: 2.75rem;
+  border-radius: .6rem;
+  font-size: .82rem;
+  font-weight: 650;
+}
+
+.gmail-scan { padding: 1rem var(--gmail-inset); }
+
+.gmail-scan-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 14rem) auto;
+  align-items: end;
+  justify-content: start;
+  gap: .7rem;
+}
+
+.gmail-scan-controls .field { gap: .3rem; }
+.gmail-scan-controls .label { font-size: .8rem; font-weight: 550; }
+.gmail-scan-controls .input { height: 2.75rem; border-color: var(--gmail-rule); border-radius: .6rem; }
+
+.gmail-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: .4rem;
+  margin-top: .65rem;
+  color: var(--gmail-muted);
+  font-size: .76rem;
+  line-height: 1.45;
+}
+
+.gmail-privacy svg { flex: none; margin-top: .12em; }
+.gmail-scan .error-banner { margin: .75rem 0 0; }
+
+.gmail-review {
+  container: gmail-alerts / inline-size;
+  padding: .9rem var(--gmail-inset) 1rem;
+  border-top: 1px solid var(--gmail-rule);
+}
+
+.gmail-review-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .2rem .85rem;
+  margin-bottom: .6rem;
+}
+
+.gmail-review-heading h3 { font-size: 1rem; font-weight: 650; line-height: 1.3; }
+.gmail-scan-summary, .gmail-limit, .gmail-empty { color: var(--gmail-muted); font-size: .78rem; }
+.gmail-limit { margin-bottom: .55rem; }
+.gmail-empty { margin-bottom: .5rem; }
+
+.gmail-alert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--gmail-rule);
+  border-radius: .75rem;
+  background: #23211e;
+}
+
+.gmail-alert-row {
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr) max-content;
+  grid-template-areas: 'check info amount' '. fields fields';
+  align-items: center;
+  gap: .6rem;
+  padding: .65rem .75rem;
+  transition: background-color 200ms ease;
+}
+
+.gmail-alert-row + .gmail-alert-row { border-top: 1px solid var(--gmail-rule); }
+.gmail-alert-row:first-child { border-radius: .7rem .7rem 0 0; }
+.gmail-alert-row:last-child { border-radius: 0 0 .7rem .7rem; }
+.gmail-alert-row:only-child { border-radius: .7rem; }
+.gmail-alert-row[data-selected='true'] { background: #cba47b0e; }
+
+.gmail-alert-check {
+  grid-area: check;
+  display: grid;
+  place-items: center;
+  inline-size: 2.2rem;
+  block-size: 2.2rem;
+  cursor: pointer;
+}
+
+.gmail-alert-check input { inline-size: 1rem; block-size: 1rem; accent-color: var(--primary); }
+.gmail-alert-check:has(input:disabled) { cursor: default; }
+.gmail-alert-info { grid-area: info; min-width: 0; overflow-wrap: anywhere; }
+.gmail-alert-name { font-size: .88rem; font-weight: 650; line-height: 1.4; }
+.gmail-alert-meta, .gmail-match-note { color: var(--gmail-muted); font-size: .73rem; line-height: 1.4; margin-top: .2rem; }
+.gmail-alert-meta time { white-space: nowrap; }
+.gmail-match-note { color: #e1b78b; }
+
+.gmail-alert-amount {
+  grid-area: amount;
+  text-align: right;
+  white-space: nowrap;
+  font-size: clamp(.83rem, 2vw, 1rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+.gmail-alert-fields {
+  grid-area: fields;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: .55rem;
+}
+
+.gmail-alert-field { display: grid; min-width: 0; gap: .2rem; font-size: .72rem; color: var(--gmail-muted); }
+.gmail-alert-field .select {
+  min-height: 2.4rem;
+  padding: .4rem 1.35rem .4rem .5rem;
+  background-color: #201e1b;
+  background-position: right .4rem center;
+  border-color: var(--gmail-rule);
+  border-radius: .55rem;
+  font-size: .79rem;
+}
+
+.gmail-selection { color: var(--gmail-muted); font-size: .8rem; }
+.gmail-selection strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
+
+@container gmail-alerts (min-width: 38rem) {
+  .gmail-alert-row {
+    grid-template-columns: 2.2rem minmax(0, 1fr) minmax(15rem, .94fr) minmax(6.5rem, max-content);
+    grid-template-areas: 'check info fields amount';
+    gap: .8rem;
+    padding: .8rem .9rem;
+  }
+}
+
+@media (max-width: 27rem) {
+  .gmail-scan-controls { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 23rem) {
+  .gmail-alert-fields { grid-template-columns: minmax(0, 1fr); row-gap: .45rem; }
+  .gmail-import-dialog > .modal-footer .btn { width: 100%; }
+}

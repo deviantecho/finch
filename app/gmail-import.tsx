@@ -1,10 +1,12 @@
 'use client';
 
+import { ArrowDownToLine, LockKeyhole, Search } from 'lucide-react';
 import Script from 'next/script';
 import { useEffect, useRef, useState } from 'react';
 import { gmailImportCategory, selectedGmailTransactions, stageGmailAlerts, type AlertSelection } from '@/lib/bank-alert';
 import { CATEGORIES, money, validDate, type Transaction } from '@/lib/finance';
 import { GMAIL_READ_SCOPE, GMAIL_SCAN_LIMIT, scanGmailAlerts, type GmailAlertScan } from '@/lib/gmail';
+import { Modal } from './modal';
 
 type TokenResponse = { access_token?: string; scope?: string; error?: string };
 type TokenClientOptions = {
@@ -17,12 +19,14 @@ type TokenClientOptions = {
 type GoogleWindow = Window & {
   google?: { accounts?: { oauth2?: { initTokenClient(options: TokenClientOptions): { requestAccessToken(options: { prompt: string }): void } } } };
 };
+const alertDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-export function GmailImport({ clientId, initialMonth, transactions, saving, onImport }: {
+export function GmailImport({ clientId, initialMonth, transactions, saving, onClose, onImport }: {
   clientId: string;
   initialMonth: string;
   transactions: Transaction[];
   saving: boolean;
+  onClose: () => void;
   onImport: (entries: Transaction[]) => Promise<void>;
 }) {
   const [month, setMonth] = useState(initialMonth);
@@ -94,86 +98,95 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
   }
 
   const selectedCount = rows.filter(row => row.selected).length;
-  return (
+  const repeatedCount = result ? result.alerts.length - rows.length : 0;
+  const scanLabel = progress === 'authorize' ? 'Waiting for Google…' : progress === 'scan' ? 'Checking alerts…' : 'Scan Gmail alerts';
+  const footer = rows.length ? (
     <>
+      <p className="gmail-selection" aria-live="polite"><strong>{selectedCount} of {rows.length}</strong> selected</p>
+      <button className="btn btn-primary" type="button" disabled={saving || selectedCount === 0}
+        onClick={() => void onImport(selectedGmailTransactions(rows, new Date().toISOString()))}>
+        <ArrowDownToLine size={16} aria-hidden="true" />
+        {saving ? 'Importing…' : selectedCount ? `Import ${selectedCount} ${selectedCount === 1 ? 'transaction' : 'transactions'}` : 'Import selected'}
+      </button>
+    </>
+  ) : null;
+
+  return (
+    <Modal title="Import Gmail alerts" className="gmail-import-dialog" onClose={onClose} footer={footer}>
       <Script
         src="https://accounts.google.com/gsi/client"
         strategy="afterInteractive"
         onReady={() => setReady(true)}
         onError={() => setError('Google sign-in could not load. Check your connection and reopen the importer.')}
       />
-      <p className="review-text">Finch searches Gmail for bank, card and UPI alerts in the month you select.</p>
-      <p className="field-help">Google grants read-only mailbox access. Finch checks matching messages in your browser and saves only the transactions you approve. Reviews for these records use guided analysis.</p>
-      <div className="panel-actions">
-        <label className="field">
-          <span className="label">Alert month</span>
-          <input className="input" type="month" value={month} min="1900-01" max="2199-12" disabled={!!progress || saving} onChange={event => {
-            setMonth(event.target.value);
-            setResult(null);
-            setRows([]);
-            setError('');
-          }} />
-        </label>
-        <button className="btn btn-secondary" type="button" onClick={scan} disabled={!ready || !!progress || saving || !validDate(month + '-01')}>
-          {progress === 'authorize' ? 'Waiting for Google…' : progress === 'scan' ? 'Checking alerts…' : 'Scan Gmail alerts'}
-        </button>
+      <div className="gmail-scan">
+        <div className="gmail-scan-controls">
+          <label className="field">
+            <span className="label">Alert month</span>
+            <input className="input" type="month" value={month} min="1900-01" max="2199-12" disabled={!!progress || saving} onChange={event => {
+              setMonth(event.target.value);
+              setResult(null);
+              setRows([]);
+              setError('');
+            }} />
+          </label>
+          <button className={`btn ${result ? 'btn-secondary' : 'btn-primary'}`} type="button" onClick={scan} disabled={!ready || !!progress || saving || !validDate(month + '-01')}>
+            <Search size={15} aria-hidden="true" />{scanLabel}
+          </button>
+        </div>
+        <p className="gmail-privacy"><LockKeyhole size={14} aria-hidden="true" /> Read-only access. Emails are checked in your browser.</p>
+        {progress && <p className="sr-only" role="status">{scanLabel}</p>}
+        {error && <p role="alert" className="error-banner">{error}</p>}
       </div>
-      {error && <p role="alert" className="error-banner">{error}</p>}
       {result && (
-        <>
-          <p role="status" className="review-text gmail-scan-status">{result.scanned} messages checked. {result.skipped} skipped. {result.alerts.length - rows.length} already imported or repeated.</p>
-          {result.limited && <p className="field-help">This scan reached the limit of {GMAIL_SCAN_LIMIT} matching messages.</p>}
-          {rows.length === 0 ? <p className="field-help">No new transaction alerts to import in this month.</p> : (
-            <>
-              <p className="field-help">Check senders, amounts and suggested categories before importing. Choose a type for credits and review possible matches.</p>
-              <div className="csv-preview">
-                <table className="transaction-table">
-                  <thead><tr><th>Import</th><th>Alert</th><th>Type and category</th><th className="amount">Amount</th></tr></thead>
-                  <tbody>
-                    {rows.map(row => (
-                      <tr key={row.id}>
-                        <td>
-                          <input type="checkbox" aria-label={'Include ' + row.description + ' on ' + row.date} checked={row.selected}
-                            disabled={saving || !row.type} onChange={event => setRows(current => current.map(item =>
-                              item.id === row.id ? { ...item, selected: event.target.checked } : item))} />
-                        </td>
-                        <td>
-                          <div className="merchant-name">{row.description}</div>
-                          <div className="merchant-note gmail-alert-sender">{row.date} · {row.sender}</div>
-                          {row.possibleDuplicate && <div className="merchant-note">Possible match in your ledger</div>}
-                        </td>
-                        <td>
-                          <div className="gmail-alert-fields">
-                            <select className="select" aria-label={'Type for ' + row.description + ' on ' + row.date} value={row.type}
-                              disabled={saving} onChange={event => changeType(row.id, event.target.value as AlertSelection['type'])}>
-                              {row.direction === 'credit' ? <><option value="">Choose type</option><option value="income">Income</option><option value="refund">Refund</option></> : <option value="expense">Expense</option>}
-                              <option value="transfer">Transfer</option>
-                            </select>
-                            <label>
-                              <span className="merchant-note">Category</span>
-                              <select className="select" aria-label={'Category for ' + row.description + ' on ' + row.date} value={gmailImportCategory(row)}
-                                disabled={saving || !row.type || row.type === 'transfer'} onChange={event => changeCategory(row.id, event.target.value)}>
-                                {CATEGORIES.map(category => <option key={category} value={category}>{category.charAt(0).toUpperCase() + category.slice(1)}</option>)}
-                              </select>
-                            </label>
-                          </div>
-                        </td>
-                        <td className="amount">{money(row.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="panel-actions gmail-scan-status">
-                <button className="btn btn-primary" type="button" disabled={saving || selectedCount === 0}
-                  onClick={() => void onImport(selectedGmailTransactions(rows, new Date().toISOString()))}>
-                  {saving ? 'Importing…' : 'Import ' + selectedCount + (selectedCount === 1 ? ' transaction' : ' transactions')}
-                </button>
-              </div>
-            </>
+        <section className="gmail-review" aria-label="Gmail scan results">
+          <div className="gmail-review-heading">
+            <h3>{rows.length ? `${rows.length} ${rows.length === 1 ? 'alert' : 'alerts'} to review` : 'No new alerts to import'}</h3>
+            <p className="gmail-scan-summary" role="status">
+              {result.scanned} {result.scanned === 1 ? 'email' : 'emails'} checked
+              {result.skipped > 0 && ` · ${result.skipped} skipped`}
+              {repeatedCount > 0 && ` · ${repeatedCount} ${repeatedCount === 1 ? 'repeat' : 'repeats'}`}
+            </p>
+          </div>
+          {result.limited && <p className="gmail-limit">Scan limit reached. Checked {GMAIL_SCAN_LIMIT} matching emails.</p>}
+          {rows.length === 0 ? <p className="gmail-empty">Choose another month to search for more alerts.</p> : (
+            <ul className="gmail-alert-list" aria-label="Transaction alerts">
+              {rows.map(row => (
+                <li className="gmail-alert-row" data-selected={row.selected} key={row.id}>
+                  <label className="gmail-alert-check">
+                    <input type="checkbox" aria-label={'Include ' + row.description + ' on ' + row.date} checked={row.selected}
+                      disabled={saving || !row.type} onChange={event => setRows(current => current.map(item =>
+                        item.id === row.id ? { ...item, selected: event.target.checked } : item))} />
+                  </label>
+                  <div className="gmail-alert-info">
+                    <p className="gmail-alert-name">{row.description}</p>
+                    <p className="gmail-alert-meta"><time dateTime={row.date}>{alertDate.format(new Date(row.date))}</time> · {row.sender}</p>
+                    {row.possibleDuplicate && <p className="gmail-match-note">Possible match in your ledger</p>}
+                  </div>
+                  <p className="gmail-alert-amount">{money(row.amount)}</p>
+                  <div className="gmail-alert-fields">
+                    <label className="gmail-alert-field">
+                      <span>Type</span>
+                      <select className="select" aria-label={'Type for ' + row.description + ' on ' + row.date} value={row.type}
+                        disabled={saving} onChange={event => changeType(row.id, event.target.value as AlertSelection['type'])}>
+                        {row.direction === 'credit' ? <><option value="">Choose type</option><option value="income">Income</option><option value="refund">Refund</option></> : <option value="expense">Expense</option>}
+                        <option value="transfer">Transfer</option>
+                      </select>
+                    </label>
+                    <label className="gmail-alert-field">
+                      <span>Category</span>
+                      <select className="select" aria-label={'Category for ' + row.description + ' on ' + row.date} value={gmailImportCategory(row)}
+                        disabled={saving || !row.type || row.type === 'transfer'} onChange={event => changeCategory(row.id, event.target.value)}>
+                        {CATEGORIES.map(category => <option key={category} value={category}>{category.charAt(0).toUpperCase() + category.slice(1)}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
-        </>
+        </section>
       )}
-    </>
+    </Modal>
   );
 }
