@@ -36,9 +36,11 @@ The interface uses light blue surfaces, navy accents and a sidebar, a large bala
 - A conversational Money Plan that drafts category limits, savings targets, recurring schedules and transaction category fixes from ledger evidence.
 - A self-contained fictional demo that works without a database or model key.
 
-### Build a Money Plan
+### Ask Finch
 
-Open **Money plan** from the sidebar. Answer in your own words or choose a quick reply. Finch asks about your priorities, income and spending you want to protect. It follows up on the target and deadline for any goal you mention. Choose **Draft from my ledger** to skip ahead.
+Finch opens to **Ask Finch**. Ask what you spent, what bills are due or how much remains in a budget. Tell Finch what you spent or what monthly limit or bill you want to add. Finch asks for missing details and shows a draft to approve. You can also start from a quick reply.
+
+Choose **New plan** for a new objective. Finch brings forward saved income assumptions and spending preferences. Previously approved ledger records stay in place. Answer in your own words or choose **Draft from my ledger** to skip ahead.
 
 Finch uses up to three recent completed calendar months, known bills, and spending recorded so far this month. It compares the proposed category limits and goal pace with the income you chose. When spending history is incomplete, it labels headroom as unknown. Possible bills require consistent payment evidence across three months. Category suggestions show similar payments from the ledger. Check the supporting records and approve the updates you want to apply together.
 
