@@ -18,6 +18,8 @@ The four original failures hit Finch's investigation limit. On the seven matched
 
 A separate run exercised all 24 scenarios on the free ERNIE 5.5 Flash Preview route. Nine of ten returned answers passed, and the provider rejected the other fourteen reviews with rate limits. The revised merchant tool correctly summed all 55 QuickRide entries in a case that exceeded the receipt sample size. An automated regression also checks exact totals at the 10,000-transaction workspace limit.
 
+A local Qwen3-4B Q4_K_M run using llama.cpp b12957 on an RTX 4050 completed the suite with 0/24 task passes. The server answered simple control prompts, but the quantized setup frequently gave incorrect amounts or emitted tool requests as text. This result covers the tested local configuration. The main comparison and the deployed agent use Gemini 3 Flash Preview.
+
 ## Reproduce the evaluation
 
 Use Node.js 24 and set `OPENROUTER_API_KEY` in the shell or an ignored `.env.local`. The default model is Gemini 3 Flash Preview. Both versions in a comparison use the same configured model.
@@ -32,6 +34,12 @@ node --env-file=.env.local evals/run.mjs --live --baseline ../finch-baseline --o
 ```
 
 The runner calls Finch's application agent and OpenRouter. A fixture sets the date to 3 December 2026 in Asia/Kolkata so that tests involving scheduled entries are reproducible. The benchmark omits Render cold starts, browser rendering and database requests. Use `--suite development --repeats 1` for the ten pilot questions. Without `--baseline`, the runner evaluates the current checkout alone.
+
+For a local compatibility run, start llama.cpp on loopback with Jinja tool parsing and reasoning off. Set the model alias to `qwen3-4b-q4`. The local route reports token counts without provider charges. [Qwen3-4B model files](https://huggingface.co/Qwen/Qwen3-4B-GGUF) · [llama.cpp tool calling](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)
+
+```sh
+node evals/run.mjs --live --local-port 11438 --model qwen3-4b-q4 --repeats 1 --out ../finch-eval-local.json
+```
 
 The JSON output contains each answer, successful tool calls, scoring checks, review latency and provider-reported usage. The runner also journals completed trials and can resume from a partial JSON result with the same options. Live runs incur provider usage and stop scheduling requests at the configured `--max-usd` threshold. Provider requests already in flight may still be billed.
 
