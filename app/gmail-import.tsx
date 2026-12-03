@@ -98,8 +98,8 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
         onReady={() => setReady(true)}
         onError={() => setError('Google sign-in could not load. Check your connection and reopen the importer.')}
       />
-      <p className="review-text">Apply a Gmail label named <strong>Finch</strong> to alerts from your bank. You can use Gmail filters to label new alerts automatically.</p>
-      <p className="field-help">Google grants read-only mailbox access. Finch reads messages with that label in your browser and saves only the transactions you approve. Reviews for these records run without a model provider.</p>
+      <p className="review-text">Finch searches Gmail for bank, card and UPI alerts in the month you select.</p>
+      <p className="field-help">Google grants read-only mailbox access. Finch checks matching messages in your browser and saves only the transactions you approve. Reviews for these records use guided analysis.</p>
       <div className="panel-actions">
         <label className="field">
           <span className="label">Alert month</span>
@@ -118,7 +118,7 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
       {result && (
         <>
           <p role="status" className="review-text gmail-scan-status">{result.scanned} messages checked. {result.skipped} skipped. {result.alerts.length - rows.length} already imported or repeated.</p>
-          {result.limited && <p className="field-help">This scan covered the newest {GMAIL_SCAN_LIMIT} labeled messages in the month.</p>}
+          {result.limited && <p className="field-help">This scan reached the limit of {GMAIL_SCAN_LIMIT} matching messages.</p>}
           {rows.length === 0 ? <p className="field-help">No new transaction alerts to import in this month.</p> : (
             <>
               <p className="field-help">Confirm the senders and amounts. Choose a type for credits and check any possible matches before importing.</p>

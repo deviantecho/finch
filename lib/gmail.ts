@@ -4,7 +4,8 @@ import { validDate } from "./finance";
 export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 export const GMAIL_SCAN_LIMIT = 100;
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me/";
-const ALERT_LABEL = "Finch";
+const TRANSACTION_TERMS = '{debited credited spent "transaction type" "entry type" "direction debit" "direction credit"}';
+const EXCLUDED_LABELS = new Set(["DRAFT", "SENT", "SPAM", "TRASH"]);
 const PAGE_SIZE = 5;
 const MAX_PART_LENGTH = 75_000;
 
@@ -63,7 +64,7 @@ function gmailRange(month: string) {
   return "after:" + (first - 1) + " before:" + end;
 }
 
-/** Uses the supplied short-lived token in the browser and only fetches bodies from the Finch label. */
+/** Searches Gmail first and fetches only matching messages for local parsing. */
 export async function scanGmailAlerts(token: string, month: string, signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<GmailAlertScan> {
   const range = gmailRange(month);
   async function get<T>(path: string, query?: URLSearchParams, allowMissing = false): Promise<T | null> {
@@ -80,11 +81,9 @@ export async function scanGmailAlerts(token: string, month: string, signal: Abor
     return await response.json() as T;
   }
 
-  const labels = await get<{ labels?: { id: string; name: string; type: string }[] }>("labels", new URLSearchParams({ fields: "labels(id,name,type)" }));
-  const label = labels?.labels?.find(item => item.type === "user" && item.name === ALERT_LABEL && /^[a-z0-9_-]{1,100}$/i.test(item.id));
-  if (!label) throw new Error("Create a Gmail label named Finch and apply it to your bank transaction alerts first.");
   const list = await get<{ messages?: { id: string }[]; nextPageToken?: string }>("messages", new URLSearchParams({
-    labelIds: label.id, q: range, maxResults: String(GMAIL_SCAN_LIMIT), includeSpamTrash: "false",
+    q: `${range} -in:sent -in:drafts ${TRANSACTION_TERMS}`,
+    maxResults: String(GMAIL_SCAN_LIMIT), includeSpamTrash: "false",
     fields: "messages(id),nextPageToken",
   }));
   const ids = [...new Set(list?.messages?.map(message => message.id).filter(id => /^[a-z0-9_-]{1,100}$/i.test(id)))].slice(0, GMAIL_SCAN_LIMIT);
@@ -92,8 +91,8 @@ export async function scanGmailAlerts(token: string, month: string, signal: Abor
   for (let index = 0; index < ids.length; index += PAGE_SIZE) {
     const results = await Promise.all(ids.slice(index, index + PAGE_SIZE).map(async id => {
       const message = await get<Message>("messages/" + id, new URLSearchParams({ format: "full", fields: "id,labelIds,payload" }), true);
-      // The label can change between listing and reading a message.
-      if (!message?.payload || message.id !== id || !message.labelIds?.includes(label.id)) return null;
+      // A message may be moved to an excluded mailbox between the search and the read.
+      if (!message?.payload || message.id !== id || message.labelIds?.some(label => EXCLUDED_LABELS.has(label))) return null;
       const from = header(message.payload, "from");
       const sender = (/<([^<>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
       if (sender.length > 160 || !/^[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) return null;

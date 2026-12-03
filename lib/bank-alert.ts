@@ -57,7 +57,7 @@ export function parseBankAlert(body: string, subject = ""): ParsedAlert | null {
   if (amounts.length !== 1) return null;
   let amount: number;
   try { amount = toMinor(amounts[0].amount); } catch { return null; }
-  const direction = amounts[0].movement.toLowerCase() === "debited" ? "debit" : "credit";
+  const direction = amounts[0].movement.toLowerCase() === "credited" ? "credit" : "debit";
   const target = (/(?:^|\n)\s*(?:merchant|payee|beneficiary)\s*[:=]\s*([^\n]{1,90})/i.exec(text)?.[1]
     ?? /\bat\s+([a-z][^\n]{1,70}?)(?=\s+on\s+\d|[.;]|\n|$)/i.exec(text)?.[1])?.trim();
   // Account numbers, phone numbers and UPI addresses are never used as display names.
