@@ -42,7 +42,7 @@ Finch opens to **Ask Finch**. Ask what you spent, what bills are due, whether a 
 
 For a one-off plan, try “Help me plan for shopping for a wedding.” Give Finch a spending cap and optional date. Then try “Reserve ₹5,500 for outfits.” Finch keeps your reservation and redistributes the rest of the cap. You can save the total as a savings goal.
 
-For travel, Finch checks the cap against costs you provide. Try “What if my budget is just ₹30,000?”, then share a whole-trip quote or say what is already covered. Finch keeps the trip context, shows the previous cap, asks for missing costs, and flags any shortfall.
+For travel, Finch checks the cap against costs you provide. Share trip details together or one at a time. Finch shows what it captured and asks for the next missing detail. Try “What if my budget is just ₹30,000?”, then share a whole-trip quote or say what is already covered.
 
 Choose **New plan** for a new objective. Finch brings forward saved income assumptions and spending preferences. Previously approved ledger records stay in place. Answer in your own words or choose **Draft from my ledger** to skip ahead.
 
@@ -174,10 +174,12 @@ npm test
 npm run lint
 npm run typecheck
 npm run build
+npx playwright install chromium
+npm run test:browser
 node scripts/smoke-test.mjs http://localhost:5173
 ```
 
-`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL. [The agent evaluation](evals/README.md) runs separately with fictional ledgers and a live model.
+`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL. The browser suite starts the standalone build and exercises the trip conversation with fictional data and a mocked provider. [The agent evaluation](evals/README.md) runs separately with fictional ledgers and a live model.
 
 The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. Automated provider tests use mocked responses; they do not measure model accuracy. Deployed database and provider behavior require separate smoke checks.
 

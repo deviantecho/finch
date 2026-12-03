@@ -220,6 +220,15 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const activePrompt = question && !showDraft ? questionText(question, profile, plan.typicalIncome, value => money(value, state.currency)) : null;
   const purposePrompt = purposeDraft ? purposeBudgetPrompt(purposeDraft) : '';
   const purposeCheck = purposeDraft ? assessPurposeFeasibility(purposeDraft) : null;
+  const travelDraft = purposeDraft && isTravelPurpose(purposeDraft.purpose) ? purposeDraft : null;
+  const tripDetails = travelDraft?.evidence;
+  const tripScope = tripDetails?.scope;
+  const tripScopeText = tripScope?.included?.length ? tripScope.included.join(', ')
+    : tripScope?.excluded?.length ? 'All trip costs except ' + tripScope.excluded.join(', ')
+      : tripScope ? 'All trip costs' : '';
+  const tripTiming = travelDraft?.timing
+    ? /^\d{4}-\d{2}$/.test(travelDraft.timing) ? period(travelDraft.timing) : title(travelDraft.timing)
+    : '';
   const purposeSplit = purposeDraft && purposeCheck?.showIllustrativeSplit ? purposeBudgetBreakdown(purposeDraft) : [];
   const canSavePurposeGoal = Boolean(purposeCheck?.allowGoalSave && !purposePrompt);
   const stageKey = purposeDraft ? JSON.stringify(purposeDraft) : ledgerDraft ? JSON.stringify(ledgerDraft) : showDraft ? 'plan' : question ?? '';
@@ -421,11 +430,16 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
 
     const purposeTurn = purposeDraft && activePurposeTurn(purposeDraft, reply);
     if (purposeTurn) {
-      const updated = 'updated' in purposeTurn;
-      if (updated && purposePrompt) addMessage('finch', purposePrompt);
+      if ('updated' in purposeTurn) {
+        const next = assessPurposeFeasibility(purposeTurn.updated);
+        const previousQuestion = purposePrompt || (purposeCheck?.nextField && purposeCheck.nextField !== next.nextField ? purposeCheck.nextQuestion : '');
+        if (previousQuestion) addMessage('finch', previousQuestion);
+        addMessage('user', reply);
+        setPurposeDraft(purposeTurn.updated);
+        return;
+      }
       addMessage('user', reply);
-      if (updated) setPurposeDraft(purposeTurn.updated);
-      else addMessage('finch', purposePrompt || [purposeCheck?.detail, purposeCheck?.nextQuestion].filter(Boolean).join(' '));
+      addMessage('finch', purposeTurn.reply || purposePrompt || [purposeCheck?.detail, purposeCheck?.nextQuestion].filter(Boolean).join(' '));
       return;
     }
 
@@ -581,12 +595,19 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
               {purposeDraft.total !== undefined && <strong aria-label={'Current cap ' + display(purposeDraft.total)}>{display(purposeDraft.total)}</strong>}
             </div>
             {purposeDraft.previousTotal !== undefined && <p className="chat-purpose-meta">Previous cap · {display(purposeDraft.previousTotal)}</p>}
-            {purposeDraft.timing && <p className="chat-purpose-meta">Timing · {/^\d{4}-\d{2}$/.test(purposeDraft.timing) ? period(purposeDraft.timing) : purposeDraft.timing}</p>}
+            {!travelDraft && purposeDraft.timing && <p className="chat-purpose-meta">Timing · {/^\d{4}-\d{2}$/.test(purposeDraft.timing) ? period(purposeDraft.timing) : purposeDraft.timing}</p>}
+            {travelDraft && (tripDetails?.origin || tripTiming || tripDetails?.duration || tripDetails?.travelers || tripScopeText) && <dl className="chat-trip-details" aria-label="Trip details">
+              {tripDetails?.origin && <div><dt>Leaving from</dt><dd>{title(tripDetails.origin)}</dd></div>}
+              {tripTiming && <div><dt>When</dt><dd>{tripTiming}</dd></div>}
+              {tripDetails?.duration && <div><dt>Length</dt><dd>{tripDetails.duration}</dd></div>}
+              {tripDetails?.travelers && <div><dt>Travelers</dt><dd>{tripDetails.travelers}</dd></div>}
+              {tripScopeText && <div className="chat-trip-scope"><dt>Budget covers</dt><dd>{tripScopeText}</dd></div>}
+            </dl>}
             {purposePrompt && <p>{purposePrompt}</p>}
             {(!purposePrompt || purposeCheck.lines.length > 0) && purposeCheck.status !== 'needs-cap' && <div className="chat-purpose-check">
               <strong>{purposeCheck.label}</strong>
               <p>{purposeCheck.detail}</p>
-              {purposeCheck.nextQuestion && <p>{purposeCheck.nextQuestion}</p>}
+              {purposeCheck.nextQuestion && <p data-trip-field={purposeCheck.nextField} data-trip-quote={purposeCheck.nextQuote}>{purposeCheck.nextQuestion}</p>}
             </div>}
             {purposeCheck.lines.length > 0 && <dl aria-label="Costs you provided">{purposeCheck.lines.map(item => <div key={item.label} data-purpose-cost={item.amount}><dt>{item.label}</dt><dd>{item.covered ? 'Covered' : display(item.amount)}</dd></div>)}</dl>}
             {purposeSplit.length > 0 && <div className="chat-purpose-allocation">

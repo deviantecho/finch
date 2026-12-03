@@ -233,6 +233,18 @@
 .chat-purpose-card dl > div { display: flex; justify-content: space-between; gap: .6rem; padding: .3rem 0; border-top: 1px solid var(--chat-edge); }
 .chat-purpose-card dd { margin: 0; text-align: right; font-weight: 800; }
 .chat-purpose-meta { color: var(--muted); font-size: .76rem; }
+.chat-purpose-card .chat-trip-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: .9rem;
+}
+.chat-purpose-card .chat-trip-details > div {
+  display: block;
+  padding: .38rem 0;
+}
+.chat-trip-details dt { color: var(--muted); font-size: .68rem; font-weight: 700; }
+.chat-purpose-card .chat-trip-details dd { text-align: start; font-size: .8rem; }
+.chat-trip-scope { grid-column: 1 / -1; }
 .chat-purpose-check {
   margin-top: .68rem;
   padding: .65rem .75rem;

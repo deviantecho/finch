@@ -1,18 +1,23 @@
 import { purposeCostCategories, type PurposeBudget } from './chat-purpose';
 import { money } from './finance';
 import { parsePlanAmount } from './plan-intake';
+import { nextTripIntakeField as nextMissingTripField, parseTripIntake, tripIntakeQuestion, type TripIntakeField, type TripScopeCategory } from './trip-intake';
 
 type KnownCost = { amount: number; covered: boolean };
 type CostCategory = { label: string; aliases: RegExp };
-type CostIssue = 'amount' | 'ambiguous' | 'uncertain';
+type CostIssue = 'amount' | 'ambiguous' | 'uncertain' | 'rate';
 
 export type PurposeCostEvidence = {
   costs?: Readonly<Record<string, KnownCost>>;
-  scope?: { included?: readonly string[]; excluded?: readonly string[] };
+  scope?: { included?: readonly string[]; excluded?: readonly string[]; optional?: readonly string[] };
   origin?: string;
   duration?: string;
   travelers?: number;
   issue?: CostIssue;
+  costIssues?: Readonly<Record<string, CostIssue>>;
+  staleCosts?: readonly string[];
+  intakeIssue?: { field: TripIntakeField; prompt: string };
+  deferred?: TripIntakeField[];
 };
 
 type FeasibilityStatus = 'needs-cap' | 'needs-costs' | 'partial' | 'over' | 'at-cap' | 'within' | 'invalid';
@@ -21,6 +26,8 @@ export type PurposeFeasibility = {
   label: string;
   detail: string;
   nextQuestion?: string;
+  nextField?: TripIntakeField;
+  nextQuote?: string;
   knownCost?: number;
   remaining?: number;
   showIllustrativeSplit: boolean;
@@ -29,14 +36,14 @@ export type PurposeFeasibility = {
 };
 
 const travelCategories = [
-  { label: 'Getting there and back', aliases: /\b(?:getting there|(?:round.trip )?transport to|flights?|plane|airfare|train (?:there|tickets?)|long.distance transport|airport tickets?)\b/i },
-  { label: 'Stay', aliases: /\b(?:stay|hotels?|accommodation|lodging|hostels?|airbnb|room(?:s)?|places? to stay)\b/i },
-  { label: 'Meals', aliases: /\b(?:food|meals?|dining|groceries)\b/i },
-  { label: 'Local transport', aliases: /\b(?:local transport|transit|taxis?|metro|bus pass|rail pass|commuting)\b/i },
-  { label: 'Visa and entry fees', aliases: /\b(?:visas?|entry(?: fees?)?|passport|documents?)\b/i },
-  { label: 'Travel insurance', aliases: /\b(?:travel insurance|insurance)\b/i },
-  { label: 'Activities', aliases: /\b(?:activities|tours?|attractions?|excursions?)\b/i },
-] satisfies CostCategory[];
+  { id: 'transport', label: 'Getting there and back', aliases: /\b(?:getting there|(?:round.trip )?transport to|flights?|plane|airfare|train (?:there|tickets?)|long.distance transport|airport tickets?)\b/i },
+  { id: 'stay', label: 'Stay', aliases: /\b(?:stay|hotels?|accommodation|lodging|hostels?|airbnb|room(?:s)?|places? to stay)\b/i },
+  { id: 'meals', label: 'Meals', aliases: /\b(?:food|meals?|dining|groceries)\b/i },
+  { id: 'localTransport', label: 'Local transport', aliases: /\b(?:local transport|transit|taxis?|metro|bus pass|rail pass|commuting)\b/i },
+  { id: 'entry', label: 'Visa and entry fees', aliases: /\b(?:visas?|entry(?: fees?)?|passport|documents?)\b/i },
+  { id: 'insurance', label: 'Travel insurance', aliases: /\b(?:travel insurance|insurance)\b/i },
+  { id: 'activities', label: 'Activities', aliases: /\b(?:activities|tours?|tourism|sightseeing|attractions?|excursions?)\b/i },
+] satisfies (CostCategory & { id: TripScopeCategory })[];
 const travelEssentials = travelCategories.filter(category => category.label !== 'Activities').map(category => category.label);
 const travel = /\b(?:travel(?:l?ing)?|trips?|holiday|vacation|weekend away|honeymoon|flights?|backpacking)\b/i;
 
@@ -51,17 +58,25 @@ function categoryLabels(text: string, categories: readonly CostCategory[]) {
 }
 
 const namedCost = /^(.{1,72}?)(?:\s*:\s*(?=(?:\p{Sc}|\d|[A-Z]{3}\b))|\s+(?:(?:will|would)\s+cost|costs?|(?:was|were|is|are)\s+quoted\s+at|quote(?:d)?(?:\s+is)?(?:\s+for)?|(?:was|were|is|are)(?=\s+(?:\p{Sc}|\d|[A-Z]{3}\b))))/iu;
+const compactCost = /^([\p{L}][\p{L}'’ -]{1,40}?)\s+(?=(?:\p{Sc}|[A-Z]{3}\s*)?[-+]?\d)/iu;
 const coveredCost = /^(.{1,72}?)\s+(?:(?:is|are|was|were|will be)\s+)?(?:(?:already\s+)?(?:covered|free of charge|free(?!\s+cancellation\b)|prepaid|paid for)|already paid)(?=\s|[,.!?]|$)/i;
 const uncertainCost = /\b(?:may|might|maybe|possibly|probably|guess|could|perhaps|seems?|if|unless|partly|partial(?:ly)?|half(?:way)?)\b/i;
 const deniedCoverage = /\b(?:not|never)\b|n['’]t\b/i;
-const commaWithinQuote = /,(?!\d|\s*(?:(?:but|though)\s+)?(?:only\s+)?(?:partly|partial(?:ly)?|half|maybe|possibly|probably|perhaps|not (?:all|fully))\b)/i;
+const caveat = /^(?:(?:but|though)\s+)?(?:only\s+)?(?:partly|partial(?:ly)?|half|maybe|possibly|probably|perhaps|not (?:all|fully))\b/i;
+const countOrDuration = /^\d+\s+(?:people|persons?|adults?|travell?ers?|guests?|days?|nights?|weeks?)\b/i;
+const rate = /(?:\b(?:per|an?)\s+(?:night|day|room|travell?er|person|pax|adult|ticket|way)\b|\/\s*(?:night|day|room|travell?er|person|pax|adult|ticket|way)\b|\b(?:each|nightly|daily|pp|one[- ]way)\b)/i;
+const variants = /\d.*(?:\bor\b|\band\b|\bvs\.?|\bversus\b|[–—])\s*(?:[A-Z]{3}\s*)?[\p{Sc}\d]/iu;
+const scopeCoverage = /\b(?:by|under|within|in|with)\s+(?:(?:our|my|the|this|that)\s+)?(?:budget|cap|spending limit)\b/i;
+const quoteQuestionStart = /^(?:what|why|how much|do|did|should|can|could|would|are|is|when|where|does|if)\b/i;
 const namesForCurrency: Readonly<Record<string, string>> = {
   dollar: 'USD', dollars: 'USD', rupee: 'INR', rupees: 'INR', euro: 'EUR', euros: 'EUR',
   pound: 'GBP', pounds: 'GBP', yen: 'JPY', francs: 'CHF', franc: 'CHF',
 };
 
 function quoteAmount(literal: string, currency: string) {
-  const value = literal.trim().replace(/\s+(?:in total|total|for (?:the |my |our )?(?:whole |entire )?trip)[.!?]*$/i, '').replace(/[.!?]$/, '');
+  const value = literal.trim()
+    .replace(/\s+(?:(?:in )?total(?:\s+for\s+.+)?|for (?:the |my |our )?(?:whole |entire )?trip|for (?:all|both) (?:of us|travell?ers|people|nights?))\.?$/i, '')
+    .replace(/[.!?]$/, '');
   const trailingCurrency = /\s+([a-z]{3}|rupees?|dollars?|euros?|pounds?|yen|francs?)$/i.exec(value);
   const unit = trailingCurrency?.[1].toLowerCase();
   if (unit && (namesForCurrency[unit] || unit.toUpperCase() === currency || !['all', 'for', 'and', 'lac'].includes(unit))) {
@@ -73,28 +88,35 @@ function quoteAmount(literal: string, currency: string) {
 }
 
 function quoteClauses(message: string) {
-  // Keep "flights and hotel cost 20k" together because its amount is not itemized.
-  const lines = message.trim().split(/[;\n!]+|[.](?=\s|$)/g).flatMap(line => line.split(commaWithinQuote));
+  const lines = message.trim().split(/[;\n!]+|[.](?=\s|$)/g).flatMap(line => {
+    const clauses: string[] = [];
+    let start = 0;
+    for (const comma of line.matchAll(/,/g)) {
+      const tail = line.slice(comma.index + 1).trimStart();
+      const before = line.slice(0, comma.index);
+      // Keep modifiers with the quote, and never turn malformed grouping into a smaller valid price.
+      if (caveat.test(tail) || (/\d$/.test(before) && /^\d/.test(tail) && !countOrDuration.test(tail))) continue;
+      clauses.push(line.slice(start, comma.index).trim());
+      start = comma.index + 1;
+    }
+    clauses.push(line.slice(start).trim());
+    return clauses;
+  });
   return lines.flatMap(line => {
     const clauses: string[] = [];
     let start = 0;
     for (const separator of line.matchAll(/\s+and\s+/gi)) {
       const left = line.slice(start, separator.index);
-      if (!((namedCost.test(left.trim()) && /\d/.test(left)) || coveredCost.test(left.trim()))) continue;
+      const right = line.slice(separator.index + separator[0].length);
+      const hasCost = (value: string) => (namedCost.test(value.trim()) || compactCost.test(value.trim())) && /\d/.test(value) || coveredCost.test(value.trim());
+      // Preserve "flights and hotel cost 20k" and "flights 20k and 30k" as ambiguous.
+      if (!hasCost(left) || !hasCost(right)) continue;
       clauses.push(left.trim());
       start = separator.index + separator[0].length;
     }
     clauses.push(line.slice(start).trim());
     return clauses.filter(Boolean);
   });
-}
-
-function travelDetails(message: string) {
-  const origin = /(?:^|[;,]\s*|\b(?:leaving|depart(?:ing)?|flying|travell?ing)\s+)from\s+([\p{L}][\p{L} .'-]{1,49}?)(?=\s+(?:for\s+\d|in\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*|with\s+\d|and\s+\d|to\b)|[;,.!?\n]|$)/iu.exec(message)?.[1].trim();
-  const duration = /\b([1-9]\d{0,2})\s*(days?|nights?|weeks?)\b(?!\s+ago\b)/i.exec(message);
-  const travelers = /\b([1-9]\d{0,2})\s*(?:people|persons?|adults?|travell?ers?|guests?)\b/i.exec(message);
-  const solo = /\b(?:solo|just me|one person|on my own)\b/i.test(message);
-  return { origin, duration: duration ? duration[1] + ' ' + duration[2].toLowerCase() : undefined, travelers: travelers ? Number(travelers[1]) : solo ? 1 : undefined };
 }
 
 function travelScope(message: string) {
@@ -111,63 +133,141 @@ function travelScope(message: string) {
   if (/(?<!not )\b(?:all.in|everything (?:included|is included)|all (?:trip |travel )?costs)\b/i.test(message)) return {};
 }
 
-/** Accept cost evidence in an active one-off plan. No action here changes or invents its cap. */
-export function applyPurposeEvidence(draft: PurposeBudget, message: string): PurposeBudget | null {
+type CostUpdate = { issue: CostIssue } | { quote: KnownCost } | { remove: true };
+
+function readCostUpdates(text: string, categories: readonly CostCategory[], draft: PurposeBudget) {
+  const entries = new Map<string, CostUpdate>();
+  for (const clause of quoteClauses(text)) {
+    if (clause.endsWith('?') || quoteQuestionStart.test(clause)) continue;
+    const coverage = coveredCost.exec(clause);
+    const quoted = namedCost.exec(clause) ?? compactCost.exec(clause);
+    if (!coverage && !quoted) continue;
+    // When the cap covers an item, it is in scope and its price is still unknown.
+    if (coverage && scopeCoverage.test(clause)) continue;
+    const labels = categoryLabels((coverage ?? quoted)![1], categories);
+    if (!labels.length) continue;
+    const isCovered = Boolean(coverage && !/\p{N}|\b(?:part|percent)\b/iu.test(clause));
+    const literal = quoted ? clause.slice(quoted[0].length).trim() : '';
+    const amount = quoted ? quoteAmount(literal, draft.currency) : undefined;
+    for (const label of labels) {
+      if (entries.has(label) || (!isCovered && labels.length !== 1) || variants.test(literal)) entries.set(label, { issue: 'ambiguous' });
+      else if (coverage && deniedCoverage.test(clause)) entries.set(label, draft.evidence?.costs?.[label]?.covered ? { remove: true } : { issue: 'uncertain' });
+      else if (uncertainCost.test(clause)) entries.set(label, { issue: 'uncertain' });
+      else if (isCovered) entries.set(label, { quote: { amount: 0, covered: true } });
+      else if (rate.test(clause)) entries.set(label, { issue: 'rate' });
+      else if (amount !== undefined) entries.set(label, { quote: { amount, covered: false } });
+      else entries.set(label, { issue: 'amount' });
+    }
+  }
+  return entries;
+}
+
+function labelsForScope(ids?: readonly TripScopeCategory[]) {
+  return ids?.flatMap(id => travelCategories.filter(item => item.id === id).map(item => item.label));
+}
+
+function changedKnownDetail(before: string | number | undefined, after: string | number | undefined) {
+  return before !== undefined && after !== undefined && String(before).toLowerCase() !== String(after).toLowerCase();
+}
+
+export function nextTripIntakeField(draft: PurposeBudget): TripIntakeField | undefined {
+  if (!isTravelPurpose(draft.purpose) || draft.total === undefined) return;
+  const evidence = draft.evidence;
+  if (evidence?.intakeIssue) return evidence.intakeIssue.field;
+  return nextMissingTripField({ ...evidence, timing: draft.timing }, Boolean(evidence?.scope), evidence?.deferred ?? []);
+}
+
+/** Accept trip facts and cost evidence without inferring a change to the spending cap. */
+export function applyPurposeEvidence(draft: PurposeBudget, message: string, options: { opening?: boolean } = {}): PurposeBudget | null {
   const text = message.trim();
   if (!text || /^(?:reserve|allocate|set aside|earmark)\b/i.test(text)) return null;
   const categories = evidenceCategories(draft.purpose);
-  const isTravel = isTravelPurpose(draft.purpose);
+  const trip = isTravelPurpose(draft.purpose);
   const previous = draft.evidence;
+  const entries = readCostUpdates(text, categories, draft);
+  const intake = trip ? parseTripIntake(text, options.opening ? undefined : nextTripIntakeField(draft), options.opening) : null;
+  if (trip && !options.opening && !entries.size && !intake) {
+    const label = assessPurposeFeasibility(draft).nextQuote;
+    if (label && /^(?:already )?(?:covered|free|prepaid|paid for)[.!]?$/i.test(text)) {
+      entries.set(label, { quote: { amount: 0, covered: true } });
+    } else if (label && /^(?:[\p{Sc}\d]|[A-Z]{3}\s*[\d\p{Sc}])/iu.test(text) && !text.endsWith('?')) {
+      const amount = quoteAmount(text, draft.currency);
+      if (rate.test(text)) entries.set(label, { issue: 'rate' });
+      else if (variants.test(text)) entries.set(label, { issue: 'ambiguous' });
+      else if (amount !== undefined) entries.set(label, { quote: { amount, covered: false } });
+      else entries.set(label, { issue: 'amount' });
+    }
+  }
+  const scope = trip && !quoteQuestionStart.test(text) && !text.endsWith('?') ? travelScope(text) : undefined;
+  const optional = trip && !text.endsWith('?') ? /\b([\p{L}\s,]+?)\s+(?:is|are)\s+optional\b/iu.exec(text)?.[1] : undefined;
+  const optionalLabels = optional ? categoryLabels(optional, travelCategories) : [];
+  if (!entries.size && !intake && !scope && !optionalLabels.length) return null;
+
   const costs = { ...previous?.costs };
-  const received = new Set<string>();
-  for (const clause of quoteClauses(text)) {
-    if (clause.endsWith('?')) continue;
-    const coverage = coveredCost.exec(clause);
-    const quoted = namedCost.exec(clause);
-    if (!coverage && !quoted) continue;
-    const subject = (coverage ?? quoted)![1];
-    if (/^(?:what|why|how much|do|did|should|can|could|would|are|is|when|where|does|if)\b/i.test(subject)) continue;
-    const matches = categoryLabels(subject, categories);
-    if (!matches.length) continue;
-    const literal = quoted ? clause.slice(quoted[0].length).trim() : '';
-    // "Covered" needs an explicit statement without an amount that could mean partial coverage.
-    if (coverage && deniedCoverage.test(clause)) {
-      for (const label of matches) {
-        if (!costs[label]?.covered) continue;
-        delete costs[label];
-        received.add(label);
-      }
-      if (received.size) continue;
-      return { ...draft, evidence: { ...previous, issue: 'uncertain' } };
-    }
-    if (uncertainCost.test(clause)) return { ...draft, evidence: { ...previous, issue: 'uncertain' } };
-    const isCovered = Boolean(coverage && !/\p{N}|\b(?:part|percent)\b/iu.test(clause));
-    if ((!isCovered && matches.length !== 1) || matches.some(label => received.has(label))) {
-      return { ...draft, evidence: { ...previous, issue: 'ambiguous' } };
-    }
-    const amount = isCovered ? 0 : quoted ? quoteAmount(literal, draft.currency) : undefined;
-    if (amount === undefined) return { ...draft, evidence: { ...previous, issue: 'amount' } };
-    for (const label of matches) {
-      costs[label] = { amount, covered: isCovered };
-      received.add(label);
-    }
-  }
-  const looksLikeDetails = !/^(?:what|why|how much|do|did|should|can|could|would|are|is|what if|when|where|does|how)\b/i.test(text);
-  const details = isTravel && looksLikeDetails ? travelDetails(text) : undefined;
-  const scope = isTravel && looksLikeDetails ? travelScope(text) : undefined;
-  if (!received.size && !scope && !Object.values(details ?? {}).some(value => value !== undefined)) return null;
+  const costIssues = { ...previous?.costIssues };
+  const staleCosts = new Set(previous?.staleCosts);
   const evidence: PurposeCostEvidence = { ...previous };
-  if (received.size) {
-    evidence.costs = costs;
-    delete evidence.issue;
+  let changedCosts = false;
+  for (const [label, entry] of entries) {
+    if ('issue' in entry) {
+      costIssues[label] = entry.issue;
+      continue;
+    }
+    if ('quote' in entry) costs[label] = entry.quote;
+    else delete costs[label];
+    delete costIssues[label];
+    staleCosts.delete(label);
+    changedCosts = true;
   }
-  if (scope) evidence.scope = scope.excluded
+  if (changedCosts) evidence.costs = costs;
+  if (Object.keys(costIssues).length) evidence.costIssues = costIssues;
+  else if (entries.size) delete evidence.costIssues;
+
+  const intakeScope = intake?.scope;
+  if (intakeScope?.mode === 'all') evidence.scope = {};
+  else if (intakeScope?.mode === 'include') evidence.scope = {
+    included: labelsForScope(intakeScope.categories),
+    ...(intakeScope.excluded?.length ? { excluded: labelsForScope(intakeScope.excluded) } : {}),
+  };
+  else if (intakeScope?.mode === 'exclude') evidence.scope = {
+    ...previous?.scope,
+    excluded: [...new Set([...(previous?.scope?.excluded ?? []), ...(labelsForScope(intakeScope.categories) ?? [])])],
+  };
+  else if (scope) evidence.scope = scope.excluded
     ? { ...previous?.scope, excluded: [...new Set([...(previous?.scope?.excluded ?? []), ...scope.excluded])] }
     : scope;
-  if (details?.origin) evidence.origin = details.origin;
-  if (details?.duration) evidence.duration = details.duration;
-  if (details?.travelers) evidence.travelers = details.travelers;
-  return { ...draft, evidence };
+  if (optionalLabels.length) evidence.scope = {
+    ...evidence.scope,
+    optional: [...new Set([...(evidence.scope?.optional ?? []), ...optionalLabels])],
+  };
+
+  const issuesInScope = Object.entries(costIssues).filter(([label]) =>
+    !evidence.scope?.excluded?.includes(label) && (!evidence.scope?.included || evidence.scope.included.includes(label)));
+  if (issuesInScope.length) evidence.issue = issuesInScope[0][1];
+  else delete evidence.issue;
+
+  const details = intake?.details;
+  const entireTripChanged = changedKnownDetail(draft.timing, details?.timing) ||
+    changedKnownDetail(previous?.duration, details?.duration) || changedKnownDetail(previous?.travelers, details?.travelers);
+  const originChanged = changedKnownDetail(previous?.origin, details?.origin);
+  for (const label of Object.keys(previous?.costs ?? {})) {
+    const entry = entries.get(label);
+    if (entry && !('issue' in entry)) continue;
+    if (entireTripChanged || (originChanged && label === travelCategories[0].label)) staleCosts.add(label);
+  }
+  if (staleCosts.size) evidence.staleCosts = [...staleCosts];
+  else delete evidence.staleCosts;
+  for (const field of ['origin', 'duration', 'travelers'] as const) {
+    if (details?.[field] === undefined) continue;
+    Object.assign(evidence, { [field]: details[field] });
+  }
+  const supplied = new Set([...Object.keys(details ?? {}), ...(intakeScope || scope ? ['scope'] : [])]);
+  if (intake?.issue) evidence.intakeIssue = intake.issue;
+  else if (previous?.intakeIssue && (supplied.has(previous.intakeIssue.field) || intake?.defer === previous.intakeIssue.field)) delete evidence.intakeIssue;
+  const deferred = [...new Set([...(previous?.deferred ?? []), ...(intake?.defer ? [intake.defer] : [])])].filter(field => !supplied.has(field));
+  if (deferred.length) evidence.deferred = deferred;
+  else delete evidence.deferred;
+  return { ...draft, ...(details?.timing ? { timing: details.timing } : {}), evidence };
 }
 
 export function isPurposeFeasibilityQuestion(message: string) {
@@ -182,44 +282,60 @@ function scopeFor(draft: PurposeBudget, categories: readonly CostCategory[]) {
   const allLabels = categories.map(category => category.label);
   const scope = evidence?.scope;
   const included = (scope?.included ?? allLabels).filter(label => !scope?.excluded?.includes(label));
-  const required = isTravelPurpose(draft.purpose) && !scope?.included ? travelEssentials.filter(label => included.includes(label)) : included;
+  const required = (isTravelPurpose(draft.purpose) && !scope
+    ? travelEssentials.filter(label => included.includes(label))
+    : included).filter(label => !scope?.optional?.includes(label));
   return { included, required };
 }
 
-function travelQuestion(draft: PurposeBudget, missing: readonly string[]) {
-  const { origin, duration, travelers, scope } = draft.evidence ?? {};
-  const needed = [
-    !origin && 'where you’re leaving from',
-    !draft.timing && 'when you’re traveling',
-    !duration && 'how many days or nights',
-    !travelers && 'how many travelers',
-    !scope && 'what the cap needs to cover',
-  ].filter(Boolean);
-  if (needed.length && missing.length > 0 && !Object.keys(draft.evidence?.costs ?? {}).length) {
-    return 'Tell me ' + needed.join(', ') + '. If you have a round-trip transport or stay quote, share the total for everyone.';
-  }
-  return missing.length ? 'Share whole-trip totals for ' + missing.join(', ').toLowerCase() + ', or tell me which costs are already covered or outside this cap.' : undefined;
+function travelQuestion(draft: PurposeBudget, missing: readonly string[], stale: readonly string[]): Pick<PurposeFeasibility, 'nextQuestion' | 'nextField' | 'nextQuote'> {
+  if (stale.length) return {
+    nextQuote: stale[0],
+    nextQuestion: 'Please reconfirm the whole-trip total for ' + stale[0].toLowerCase() + ' after the trip details changed.',
+  };
+  const field = nextTripIntakeField(draft);
+  if (field && (missing.length || !draft.evidence?.scope)) return { nextField: field, nextQuestion: tripIntakeQuestion(field) };
+  if (!missing.length) return {};
+  const first = missing[0];
+  return {
+    nextQuote: first,
+    nextQuestion: first === travelCategories[0].label
+      ? 'Do you have a round-trip transport quote for everyone? Share the total, or tell me if it’s already covered.'
+      : 'Do you have a whole-trip total for ' + first.toLowerCase() + '? You can also say if it’s already covered.',
+  };
 }
 
 export function assessPurposeFeasibility(draft: PurposeBudget): PurposeFeasibility {
   const isTravel = isTravelPurpose(draft.purpose);
   const evidence = draft.evidence;
   const { included, required } = scopeFor(draft, evidenceCategories(draft.purpose));
-  const lines = included.flatMap(label => evidence?.costs?.[label] ? [{ label, ...evidence.costs[label] }] : []);
-  const missing = required.filter(label => !evidence?.costs?.[label]);
+  const stale = included.filter(label => evidence?.staleCosts?.includes(label));
+  const lines = included.flatMap(label => evidence?.costs?.[label] && !stale.includes(label) ? [{ label, ...evidence.costs[label] }] : []);
+  const missing = required.filter(label => !evidence?.costs?.[label] || stale.includes(label));
   const result = { lines, showIllustrativeSplit: false, allowGoalSave: false };
-  if (evidence?.issue) return {
-    ...result, status: 'invalid', label: 'Check that cost',
-    detail: evidence.issue === 'ambiguous' ? 'I need one total for each cost category. Your earlier costs are still in the draft.'
-      : evidence.issue === 'uncertain' ? 'That item’s cost or coverage is still uncertain. Share the total you expect to pay from this cap. Your earlier costs are still in the draft.'
-      : 'Use a positive whole-trip total in ' + draft.currency + ' for each cost. Say explicitly if an item is covered. Your earlier costs are still in the draft.',
+  if (evidence?.intakeIssue) return {
+    ...result, status: 'invalid', label: 'Check that trip detail', detail: 'The other trip details are saved in this draft.',
+    nextField: evidence.intakeIssue.field, nextQuestion: evidence.intakeIssue.prompt,
   };
+  if (evidence?.issue) {
+    const label = included.find(item => evidence.costIssues?.[item]);
+    return {
+      ...result, status: 'invalid', label: 'Check that cost',
+      detail: evidence.issue === 'ambiguous' ? 'I need one total for each cost category. Your earlier costs are still in the draft.'
+        : evidence.issue === 'uncertain' ? 'That item’s cost or coverage is still uncertain. Your earlier costs are still in the draft.'
+        : evidence.issue === 'rate' ? 'That’s a rate or one-way price. I need the full-trip total for everyone.'
+        : 'I couldn’t use that quote. Your earlier costs are still in the draft.',
+      nextQuote: isTravel ? label : undefined,
+      nextQuestion: 'What’s the total' + (label ? ' for ' + label.toLowerCase() : '') + ' in ' + draft.currency + '? You can also say if it’s already covered.',
+    };
+  }
   if (draft.total === undefined) return { ...result, status: 'needs-cap', label: 'Set a spending cap', detail: 'I can compare your costs once you share the total you want to spend.' };
   const knownCost = lines.reduce((sum, cost) => sum + cost.amount, 0);
   const remaining = draft.total - knownCost;
   const fmt = (value: number) => money(value, draft.currency);
   const withTotals = { ...result, knownCost, remaining };
-  const nextQuestion = isTravel ? travelQuestion(draft, missing) : missing.length ? 'Share actual costs for ' + missing.join(', ').toLowerCase() + ', or say which are covered.' : undefined;
+  const next = isTravel ? travelQuestion(draft, missing, stale)
+    : { nextQuestion: missing.length ? 'Share actual costs for ' + missing.join(', ').toLowerCase() + ', or say which are covered.' : undefined };
   if (remaining < 0) return {
     ...withTotals, status: 'over', label: 'Over the cap',
     detail: 'The costs you gave me total ' + fmt(knownCost) + '. They exceed your cap by ' + fmt(-remaining) + (missing.length ? ' before the remaining costs.' : '.'),
@@ -228,18 +344,18 @@ export function assessPurposeFeasibility(draft: PurposeBudget): PurposeFeasibili
   if (remaining === 0) return {
     ...withTotals, status: 'at-cap', label: 'No room left under this cap',
     detail: 'The costs you gave me use the full ' + fmt(draft.total) + ' cap.' + (missing.length ? ' There is no room for the remaining costs.' : ' There is no buffer for price changes or extras.'),
-    nextQuestion,
+    ...next,
     allowGoalSave: missing.length === 0,
   };
   if (!lines.length) return {
     ...withTotals, status: 'needs-costs', label: 'Cost check needed',
     detail: isTravel ? 'A spending cap sets a target. I need trip details and actual costs to tell whether it covers this trip.' : 'This cap can guide your allocations. Add actual costs to check whether it covers what you need.',
-    nextQuestion, showIllustrativeSplit: !isTravel, allowGoalSave: true,
+    ...next, showIllustrativeSplit: !isTravel, allowGoalSave: true,
   };
-  if (missing.length) return {
+  if (missing.length || stale.length || (isTravel && !evidence?.scope)) return {
     ...withTotals, status: 'partial', label: 'Some costs still unknown',
     detail: 'The costs you gave me account for ' + fmt(knownCost) + ', leaving ' + fmt(remaining) + ' for the items still to price. I can’t confirm the full plan yet.',
-    nextQuestion, allowGoalSave: true,
+    ...next, allowGoalSave: true,
   };
   return {
     ...withTotals, status: 'within', label: 'Reported costs fit the cap',

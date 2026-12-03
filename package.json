@@ -14,6 +14,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:migrate": "node scripts/migrate-postgres.mjs",
     "test": "node --experimental-strip-types --test lib/finance.test.ts lib/*.test.mjs lib/server/*.test.mjs evals/*.test.mjs",
+    "test:browser": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.1",
+    "@playwright/test": "1.65.2",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
     "@types/pg": "8.23.1",
