@@ -42,6 +42,8 @@ Finch opens to **Ask Finch**. Ask what you spent, what bills are due, whether a 
 
 For a one-off plan, try “Help me plan for shopping for a wedding.” Give Finch a spending cap and optional date. Then try “Reserve ₹5,500 for outfits.” Finch keeps your reservation and redistributes the rest of the cap. You can save the total as a savings goal.
 
+For travel, Finch checks the cap against costs you provide. Try “What if my budget is just ₹30,000?”, then share a whole-trip quote or say what is already covered. Finch keeps the trip context, shows the previous cap, asks for missing costs, and flags any shortfall.
+
 Choose **New plan** for a new objective. Finch brings forward saved income assumptions and spending preferences. Previously approved ledger records stay in place. Answer in your own words or choose **Draft from my ledger** to skip ahead.
 
 Finch uses up to three recent completed calendar months, known bills, and spending recorded so far this month. It compares the proposed category limits and goal pace with the income you chose. When spending history is incomplete, it labels headroom as unknown. Possible bills require consistent payment evidence across three months. Category suggestions show similar payments from the ledger. Check the supporting records and approve the updates you want to apply together.

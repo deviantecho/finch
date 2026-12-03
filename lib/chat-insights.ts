@@ -1,11 +1,13 @@
-import { CATEGORIES, money, normalizeDescription, outstandingBills, summary, transactionFingerprint, validDate, type FinanceState, type Finding, type Transaction } from './finance';
+import { CATEGORIES, isSupportedCurrency, money, normalizeDescription, outstandingBills, summary, transactionFingerprint, validDate, type FinanceState, type Finding, type Transaction } from './finance';
 import { shiftMonth } from './money-plan';
 import { parsePlanAmount } from './plan-intake';
 
 const scenarios = ['affordability', 'saving-plan', 'emergency-fund', 'debt-payoff', 'cut-spending'] as const;
 type Scenario = typeof scenarios[number];
 type Topic = 'spending' | 'income' | 'balance' | 'budget' | 'bills' | 'goals' | 'surplus' | 'transactions' | 'review' | 'duplicates' | Scenario;
-type ScenarioInputs = { amount?: number; contribution?: number; saved?: number; buffer?: number; months?: number; deadline?: string; percent?: number; recurring?: boolean; cashForecast?: boolean };
+type ScenarioIssue = 'amount' | 'currency' | 'multiple' | 'rate';
+type ScenarioInputs = { amount?: number; contribution?: number; saved?: number; buffer?: number; months?: number; deadline?: string; percent?: number; recurring?: boolean; cashForecast?: boolean; issue?: ScenarioIssue };
+type AmountField = 'amount' | 'contribution' | 'saved' | 'buffer';
 type Period = { start: string; end: string; month: string; label: string; calendar: boolean };
 type Query = { topic: Topic; period: Period; category?: string; merchant?: string; bill?: string; goal?: string; afterBills: boolean; waitingForPayday?: boolean; inputs?: ScenarioInputs };
 export type LedgerAnswer = { answer: string; evidence?: Finding; contextQuestion: string; scenario?: true };
@@ -110,48 +112,82 @@ const monthlyCue = /\b(?:month(?:ly)?|a month|each month|per month|every month)\
 
 function scenarioInputs(message: string, currency: string, topic: Scenario, previous?: ScenarioInputs): ScenarioInputs {
   const next = { ...previous };
-  const percent = /(?<![\d.])(-?\d{1,4}(?:\.\d{1,3})?)\s*(?:%|percent\b)/i.exec(message)?.[1];
-  if (percent !== undefined && (topic === 'cut-spending' || (topic === 'debt-payoff' && (/\b(?:apr|interest|annual rate)\b/i.test(message) || /^(?:at\s+)?-?\d/i.test(message))))) next.percent = Number(percent);
-  else if (topic === 'debt-payoff' && /\b(?:no interest|interest.free)\b/i.test(message)) next.percent = 0;
+  let issue: ScenarioIssue | undefined;
+  let corrected: 'amount' | 'rate' | undefined;
+  const seen = new Map<AmountField, number>();
+  const assign = (field: AmountField, value: number) => {
+    if (seen.has(field) && seen.get(field) !== value) { issue ??= 'multiple'; return; }
+    if (!value && field !== 'buffer' && field !== 'saved') { issue ??= 'amount'; return; }
+    seen.set(field, value);
+    next[field] = value;
+    corrected = 'amount';
+  };
+  const rates = [...message.matchAll(/(?<![\p{L}\p{N}.,+−-])([+−-]?\d[\d,]*(?:\.\d+)?)\s*(?:%|percent\b)/giu)];
+  if (topic === 'cut-spending' || (topic === 'debt-payoff' && (/\b(?:apr|interest|annual rate)\b/i.test(message) || /^(?:at\s+)?[+−-]?\d/i.test(message)))) {
+    if (rates.length > 1) issue = 'multiple';
+    else if (rates.length === 1) {
+      const literal = rates[0][1].replace('−', '-');
+      if (!/^[+\-]?\d{1,4}(?:\.\d{1,3})?$/.test(literal)) issue = 'rate';
+      else { next.percent = Number(literal); corrected = 'rate'; }
+    } else if (/(?:%|\bpercent\b)/i.test(message)) issue = 'rate';
+  }
+  if (topic === 'debt-payoff' && /\b(?:no interest|interest.free)\b/i.test(message)) {
+    if (rates.length && next.percent !== 0) issue ??= 'multiple';
+    else { next.percent = 0; corrected = 'rate'; }
+  }
   const duration = new RegExp('\\b' + durationPattern + '\\b', 'i').exec(message);
   if (duration) {
     const number = Number(duration[1]) || ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'].indexOf(duration[1].toLowerCase());
     if (number > 0 && number <= 100) next.months = number * (/^year/i.test(duration[2]) ? 12 : 1);
   }
-  const withoutDates = message.replace(/\b\d{4}-\d{2}(?:-\d{2})?\b/g, '').replace(/\b(?:in|by|until|before)\s+(?:[a-z]+\s+)?(?:19|20|21)\d{2}\b/gi, '');
+  const withoutDates = message.replace(/\b\d{4}-\d{2}(?:-\d{2})?\b|\b\d{1,2}\/\d{1,2}\/\d{4}\b/g, '')
+    .replace(/\b(?:in|by|until|before)\s+(?:[a-z]+\s+)?(?:19|20|21)\d{2}\b/gi, '');
+  if (/\b(?:nan|infinity)\b|\d(?:[\d.,]*\d)?e[+−-]?\d|\d\s*\/\s*\d|\p{Sc}\s*[-−+]\s*\d|[∞]/iu.test(withoutDates)) issue ??= 'amount';
   const unlabelled: number[] = [];
   for (const match of withoutDates.matchAll(moneyToken)) {
     const [literal, negative, marker, quantity] = match;
     const before = withoutDates.slice(0, match.index).split(/(?:\s+and\s+|,\s*|[.!?;])/i).at(-1) ?? '';
     const after = withoutDates.slice(match.index + literal.length);
-    if (negative || /^\s*(?:%|percent\b|(?:-|\/)\s*\d|days?\b|weeks?\b|months?\b|years?\b)/i.test(after)) continue;
-    const writtenCurrency = /^\s*(rupees?|(?:us )?dollars?|euros?|pounds?|yen)\b/i.exec(after)?.[1].toLowerCase();
+    if (/^\s*(?:%|percent\b|(?:-|\/)\s*\d|days?\b|weeks?\b|months?\b|years?\b|people\b|nights?\b|travel(?:l)?ers?\b)/i.test(after)) continue;
+    if (negative) { issue ??= 'amount'; continue; }
+    const writtenCurrency = /^\s*(rupees?|(?:us )?dollars?|euros?|pounds?|yen|[A-Za-z]{3})\b/i.exec(after)?.[1].toLowerCase();
     const spoken = writtenCurrency?.startsWith('rupee') ? 'INR' : writtenCurrency?.endsWith('dollars') || writtenCurrency?.endsWith('dollar') ? 'USD'
-      : writtenCurrency?.startsWith('euro') ? 'EUR' : writtenCurrency?.startsWith('pound') ? 'GBP' : writtenCurrency === 'yen' ? 'JPY' : '';
-    const amount = parsePlanAmount((marker ?? spoken) + ' ' + quantity, currency, true);
-    if (amount === undefined) continue;
-    if (/\b(?:keep|leave|retain|buffer|reserve)\b/i.test(before) && topic === 'affordability') next.buffer = amount;
-    else if (/\b(?:already|have)\s+(?:\w+\s+){0,2}saved\b|\bsaved so far\b/i.test(before) || /^\s*(?:already )?saved\b/i.test(after)) next.saved = amount;
-    else if (topic === 'emergency-fund' && (/\b(?:essentials|essential expenses|costs)\b/i.test(before) || /^\s*(?:(?:a|each|per) month |monthly )?(?:on|in|for) essentials\b/i.test(after))) next.amount = amount;
-    else if (topic === 'emergency-fund' && contributionCue.test(before)) next.contribution = amount;
+      : writtenCurrency?.startsWith('euro') ? 'EUR' : writtenCurrency?.startsWith('pound') ? 'GBP' : writtenCurrency === 'yen' ? 'JPY'
+        : isSupportedCurrency(writtenCurrency?.toUpperCase()) ? writtenCurrency!.toUpperCase() : '';
+    const previousWord = /\b([A-Za-z]{3})\s*$/.exec(before)?.[1].toUpperCase();
+    const prefix = marker ?? (isSupportedCurrency(previousWord) ? previousWord : '');
+    const amount = parsePlanAmount((prefix || spoken) + ' ' + quantity, currency, true);
+    if ((spoken && spoken !== currency) || (prefix && parsePlanAmount(prefix + ' 1', currency, true) === undefined)) {
+      issue ??= 'currency';
+      continue;
+    }
+    if (amount === undefined) { issue ??= 'amount'; continue; }
+    if (/\b(?:keep|leave|retain|buffer|reserve)\b/i.test(before) && topic === 'affordability') assign('buffer', amount);
+    else if (/\b(?:already|have)\s+(?:\w+\s+){0,2}saved\b|\bsaved so far\b/i.test(before) || /^\s*(?:already )?saved\b/i.test(after)) assign('saved', amount);
+    else if (topic === 'emergency-fund' && (/\b(?:essentials|essential expenses|costs)\b/i.test(before) || /^\s*(?:(?:a|each|per) month |monthly )?(?:on|in|for) essentials\b/i.test(after))) assign('amount', amount);
+    else if (topic === 'emergency-fund' && contributionCue.test(before)) assign('contribution', amount);
     else if (contributionCue.test(before) || /^\s*(?:(?:a|per|each|every) month|monthly)\b/i.test(after)) {
-      if (topic === 'affordability') { next.amount = amount; next.recurring = true; }
-      else if (topic === 'emergency-fund') next.amount = amount;
-      else next.contribution = amount;
-    } else if (/\b(?:cost|costs|price|target|balance|owe|owing)\b/i.test(before) && /\b(?:debt|loan|credit card|balance|owe|costs?|price|target)\b/i.test(withoutDates)) next.amount = amount;
+      if (topic === 'affordability') { assign('amount', amount); next.recurring = true; }
+      else assign(topic === 'emergency-fund' ? 'amount' : 'contribution', amount);
+    } else if (/\b(?:cost|costs|price|target|balance|owe|owing)\b/i.test(before) && /\b(?:debt|loan|credit card|balance|owe|costs?|price|target)\b/i.test(withoutDates)) assign('amount', amount);
     else unlabelled.push(amount);
   }
   if (unlabelled.length === 1) {
     const amount = unlabelled[0];
-    if (topic === 'debt-payoff' && next.amount !== undefined && next.contribution === undefined) next.contribution = amount;
-    else if (topic !== 'cut-spending') next.amount = amount;
-  }
+    if (topic === 'debt-payoff' && next.amount !== undefined && next.contribution === undefined) assign('contribution', amount);
+    else if (topic !== 'cut-spending') assign('amount', amount);
+  } else if (unlabelled.length > 1 && topic !== 'cut-spending') issue ??= 'multiple';
   if (topic === 'affordability' && monthlyCue.test(message) && /\b(?:subscription|rent|payment|monthly)\b/i.test(message)) next.recurring = true;
+  if (topic === 'affordability' && /\b(?:one[- ]time|pay once|single payment)\b/i.test(message) && !monthlyCue.test(message)) next.recurring = false;
   if (topic === 'affordability' && /\b(?:run out of|short on) (?:money|cash)\b/i.test(message)) next.cashForecast = true;
+  if (issue) return issue === 'rate' ? { ...next, issue } : { ...previous, issue };
+  if (previous?.issue === 'rate' ? corrected === 'rate'
+    : previous?.issue === 'multiple' ? corrected === 'rate' || seen.has('amount') || seen.has('contribution')
+      : corrected === 'amount') delete next.issue;
   return next;
 }
 
-const scenarioReply = /^(?:(?:my |the )?(?:price|balance|apr|interest|essentials|(?:monthly )?payment|target|deadline)(?: is| would be| will be| of)?\b|(?:i (?:can (?:pay|put|save|spend|set aside)|could (?:pay|put|save|spend|set aside)|have (?:already )?saved|owe|pay|want to keep)|it (?:costs|would cost|is))\b|i have [^.!?]{0,45}\bsaved\b)/i;
+const scenarioReply = /^(?:what if\s+)?(?:(?:my |the )?(?:new )?(?:price|balance|apr|interest|essentials|(?:monthly )?payment|target|deadline)(?: is| would be| will be| of)?\b|(?:i (?:can (?:pay|put|save|spend|set aside)|could (?:pay|put|save|spend|set aside)|have (?:already )?saved|owe|pay|want to keep)|it (?:costs|would cost|is))\b|i have [^.!?]{0,45}\bsaved\b)/i;
 const durationReply = new RegExp('^(?:(?:in|for|within|over)\\s+)?' + durationPattern + '[.!?]?$', 'i');
 const bareScenarioReply = /^(?:(?:at\s+)?[-−]?\s*(?:[\p{Sc}]|[A-Z]{3}\s+)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|thousand|lakh|m|million|%|months?|years?))?|(?:no interest|interest.free))[.!?]?$/iu;
 
@@ -200,7 +236,7 @@ function readQuery(message: string, state: FinanceState, today: string, previous
   const continueScenario = previousScenario && previous && (scenarioDetail || shortPeriod ||
     (followUp.test(message) && (Boolean(requestedPeriod) || /(?:\d|no interest)/i.test(message))));
   const explicit = scenario ?? (continueScenario ? previousScenario : topicIn(message, goal, bill));
-  const topic = (followUp.test(message) && previous && (category || bill) && !spending.test(message) && !/\b(?:budget|due|bills?|goals?)\b/i.test(message) ? previous.topic : explicit)
+  const topic = (!scenario && followUp.test(message) && previous && (category || bill) && !spending.test(message) && !/\b(?:budget|due|bills?|goals?)\b/i.test(message) ? previous.topic : explicit)
     ?? previous?.topic;
   if (!topic) return;
   const inherit = previous?.topic === topic;
@@ -261,9 +297,13 @@ function sinceLastRecordedMonth(today: string, posted: Transaction[], requireInc
 
 function answerScenario(query: Query, state: FinanceState, today: string, posted: Transaction[], rows: Transaction[], contextQuestion: string): LedgerAnswer {
   const { topic, period, category, goal } = query;
-  const { amount, buffer, contribution, deadline, months, percent, recurring, saved, cashForecast } = query.inputs ?? {};
+  const { amount, buffer, contribution, deadline, months, percent, recurring, saved, cashForecast, issue } = query.inputs ?? {};
   const fmt = (value: number) => money(value, state.currency);
   const answer = (text: string, evidence?: Finding): LedgerAnswer => ({ answer: text, contextQuestion, scenario: true, ...(evidence ? { evidence } : {}) });
+  if (issue === 'currency') return answer('Use ' + state.currency + ' for the amount in this scenario. What is the total in that currency?');
+  if (issue === 'multiple') return answer('I found conflicting values. Which single amount or rate should I use for that part of the scenario?');
+  if (issue === 'amount') return answer('I couldn’t use that amount. Give me a positive total in ' + state.currency + ', such as 2,500. Zero is fine for existing savings or a cash buffer.');
+  if (issue === 'rate') return answer('Enter a single rate as a percentage, such as 12%.');
   if (topic === 'affordability') {
     if (amount === undefined && !cashForecast) return answer('How much would this cost in your workspace currency? Tell me whether it’s a one-time payment or a monthly expense, and how much cash you want to keep as a buffer if you have a minimum.');
     const cost = amount ?? 0;

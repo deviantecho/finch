@@ -37,14 +37,48 @@ export function isFinanceFollowUp(message: string) {
   return /^(?:and\b|what about\b|how about\b|why\b|compare that\b|instead\b|(?:this|last|next)\s+(?:month|week)\b)/i.test(message);
 }
 
-export function isPurposeBudgetReply(message: string) {
+const purposeTiming = /^(?:(?:by|before|in|within|around|on)\s+)?(?:today|tomorrow|(?:this|next)\s+(?:week(?:end)?|month|year|spring|summer|fall|autumn|winter)|(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:days?|weeks?|months?|years?)(?:\s+from now)?|\d{4}-\d{1,2}(?:-\d{1,2})?|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\.?\s+\d{1,4}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)?)[.!?]?$/i;
+const amountHead = /^(?:(?:a |an )?(?:just|only|about|around|roughly|at most|up to|under|approximately)\s+|a |an )*(?:[+\-−–—(]+\s*)?(?:(?:[a-z]{3}|rs\.?)\s*)?(?:[\p{Sc}\d]|[.,](?=\d)|∞|nan\b|infinity\b|half\s+(?:an?\s+)?(?:lakh|thousand|million)\b)/iu;
+const capTerms = /^(?:(?:my|our|the|this|a|an)\s+)?(?:([\p{L}'’-]+(?:\s+[\p{L}'’-]+){0,4}?)\s+)?(?:budget|cap|(?:spending )?limit|total)\s*(?:(?:is|of|should be|would be|will be|could be|comes to|at|to|from)\s+|[:=]\s*|(?=[\p{Sc}\d]))(.*)$/iu;
+const budgetCommand = /^(?:(?:we|i)\s+)?(?:make|keep|cap|adjust|change|set|switch|lower|drop|cut|reduce|raise|increase|revise)\s+(?:(?:it|this|that)\s+|(?:(?:our|my|the|this)\s+)?(?:(?:trip|travel|vacation|holiday|one-off|one-time|event|purchase)\s+)?(?:budget|cap|limit|total)\s+)(?:back\s+)?(?:down\s+|up\s+)?(?:to\s+|from\s+|by\s+)?(.*)$/i;
+
+export function isPurposeBudgetReply(message: string, purpose?: string) {
   const text = message.trim().replace(polite, '');
-  return /^(?:(?:about|around|roughly|at most|up to)\s+)?(?:(?:[A-Z]{3}|rs\.?)\s*)?[\p{Sc}\d]/iu.test(text)
-    || /^(?:by|before|in|within|next|this|reserve|allocate|set aside|earmark)\b/i.test(text)
-    || /^(?:today|tomorrow|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{4})[.!?]?$/i.test(text)
-    || /^how about\s+(?:a |an )?[\p{Sc}\d].*\b(?:cap|budget|limit)\b/iu.test(text)
-    || /^(?:what if (?:i|we) )?(?:(?:i|we) (?:can spend|want to spend|have at most|can put aside)|(?:make|keep|cap|change|set) (?:it|this|the (?:budget|cap|limit))|(?:(?:my|the|our|total) )?(?:budget|cap|spending limit|total) (?:is|of|should be|would be))\b/i.test(text)
-    || /^.{1,65}\s+(?:(?:will|would)\s+cost|costs?|(?:is|are) quoted at)\s+/i.test(text);
+  const spoken = text
+    .replace(/^(?:what if|how about|what about|suppose|say|instead,?)\s+/i, '')
+    .replace(/^(?:if\s+|let['’]s\s+(?:say\s+)?)/i, '');
+
+  if (purposeTiming.test(text) || /^(?:please\s+)?(?:reserve|allocate|set aside|earmark)\b/i.test(text)) return true;
+  const scopedScenario = /^(?:can|could|would)\s+(?:i|we)\s+(?:do|take|make|afford|manage|pull off)\s+(.{1,70}?)\s+(?:on|for|under|within|with)\s+(.+)$/i.exec(text);
+  if (scopedScenario && purpose) {
+    const subject = scopedScenario[1].toLowerCase().replace(/^(?:this|that|the|my|our)\s+/i, '');
+    const knownScope = subject === 'it' || purpose.toLowerCase().includes(subject)
+      || /^(?:trip|travel|vacation|holiday)$/.test(subject) && /\b(?:trip|travel|vacation|holiday)\b/i.test(purpose);
+    if (knownScope) return amountHead.test(scopedScenario[2]);
+  }
+  if (/^(?:compare|show|review|what did|what is left|which|how much did|have i|can i afford|is it realistic)\b/i.test(text)) return false;
+  const command = budgetCommand.exec(spoken)?.[1];
+  if (command !== undefined) return amountHead.test(command);
+  const cap = capTerms.exec(spoken);
+  if (cap) {
+    const scope = cap[1]?.toLowerCase();
+    if (scope && scope !== 'total') {
+      const ledgerScope = /\b(?:monthly|weekly|daily|annual|recurring|household|food|groceries|category|income)\b/i.test(scope);
+      const generic = /^(?:one-off|one-time|overall|current|spending)$/i.test(scope);
+      const words: string[] = purpose?.toLowerCase().match(/[\p{L}'’-]+/gu) ?? [];
+      const belongs = scope.split(/\s+/).every(word => words.includes(word))
+        || scope === 'travel' && /\b(?:travel|trip|vacation|holiday)\b/i.test(purpose ?? '');
+      if (ledgerScope || !generic && !belongs) return false;
+    }
+    return amountHead.test(cap[2]);
+  }
+  const statement = /^(?:i|we)\s+(?:can spend|want to spend|have at most|can put aside)\s+(.*)$/i.exec(spoken)?.[1];
+  if (statement) return amountHead.test(statement);
+  const returning = /^(?:(?:go |put it |take it )?back to|return (?:it )?to|from)\s+(.+)$/i.exec(spoken)?.[1];
+  if (returning) return amountHead.test(returning);
+  if (/^.{1,65}\s+(?:(?:will|would)\s+cost|costs?|(?:is|are) quoted at)\s+/i.test(text) && !isChatQuestion(text)) return true;
+  // A short monetary fragment is a cap. A date or a count used as the subject of a new question is not.
+  return amountHead.test(spoken) && !/\b(?:was my|did i|for groceries|for food|for rent|in transactions|was due|on bills)\b/i.test(spoken);
 }
 
 export function typedSpan(candidate: unknown, message: string, max = 160): string | undefined {

@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronLeft, ListChecks, LoaderCircle, Plane, Plus, ScanLine, ShieldCheck, Sparkles, Target, Wallet } from 'lucide-react';
 import { applyLedgerDraft, parseLedgerTurn, type LedgerTurnDraft } from '@/lib/chat-ledger';
 import { answerLedgerQuestion, type LedgerAnswer } from '@/lib/chat-insights';
-import { guidedFinanceReply, isChatQuestion, isFinanceFollowUp, isGeneralFinanceQuestion, isPurposeBudgetReply, lookupPrompt, startsMoneyPlan, typedSpan, type FinanceChatReply } from '@/lib/chat-conversation';
+import { guidedFinanceReply, isChatQuestion, isFinanceFollowUp, isGeneralFinanceQuestion, lookupPrompt, startsMoneyPlan, typedSpan, type FinanceChatReply } from '@/lib/chat-conversation';
 import { ReviewAnswer } from './review-answer';
 import { money, normalizeDescription, type FinanceState, type Finding, type PlanProfile } from '@/lib/finance';
 import { applyMoneyPlan, buildMoneyPlan, draftCashFlow, planActionFinding, type MoneyPlan, type PlanAction } from '@/lib/money-plan';
 import { interpretPlanReply, nextPlanQuestion, PRIORITY_LABELS, type PlanQuestion } from '@/lib/plan-intake';
-import { advancePurposeBudget, createPurposeBudget, purposeBudgetBreakdown, purposeBudgetPrompt, startPurposeBudget, type PurposeBudget } from '@/lib/chat-purpose';
+import { createPurposeBudget, purposeBudgetBreakdown, purposeBudgetPrompt, startPurposeBudget, type PurposeBudget } from '@/lib/chat-purpose';
+import { activePurposeTurn, withOpeningCostEvidence } from '@/lib/chat-purpose-flow';
+import { assessPurposeFeasibility, isTravelPurpose } from '@/lib/purpose-feasibility';
 import { Modal } from './modal';
 
 type Props = {
@@ -217,7 +219,9 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const showDraft = planning && !ledgerDraft && !purposeDraft && (forcedDraft || question === null);
   const activePrompt = question && !showDraft ? questionText(question, profile, plan.typicalIncome, value => money(value, state.currency)) : null;
   const purposePrompt = purposeDraft ? purposeBudgetPrompt(purposeDraft) : '';
-  const purposeSplit = purposeDraft?.total === undefined ? [] : purposeBudgetBreakdown(purposeDraft);
+  const purposeCheck = purposeDraft ? assessPurposeFeasibility(purposeDraft) : null;
+  const purposeSplit = purposeDraft && purposeCheck?.showIllustrativeSplit ? purposeBudgetBreakdown(purposeDraft) : [];
+  const canSavePurposeGoal = Boolean(purposeCheck?.allowGoalSave && !purposePrompt);
   const stageKey = purposeDraft ? JSON.stringify(purposeDraft) : ledgerDraft ? JSON.stringify(ledgerDraft) : showDraft ? 'plan' : question ?? '';
   const showWelcome = !messages.length && !planning && !ledgerDraft && !purposeDraft;
   const locked = busy || reading;
@@ -347,7 +351,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   }
 
   async function savePurposeGoal() {
-    if (locked || !purposeDraft?.total || purposePrompt) return;
+    if (locked || !purposeDraft?.total || !canSavePurposeGoal) return;
     const name = title(purposeDraft.purpose) + ' budget';
     if (state.goals.some(goal => normalizeDescription(goal.name) === normalizeDescription(name))) {
       setNotice('A goal named ' + name + ' is already saved. You can update it in Savings goals.');
@@ -383,8 +387,12 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     const useAI = canUseAI && aiConsent;
     const history = providerHistory.current;
     if (useAI) providerHistory.current = [...history.slice(-5), { role: 'user', content: reply }];
-    if (purposeDraft?.total && !purposePrompt && /^(?:save (?:this |it )?(?:as )?(?:a )?(?:savings )?goal)[.!]?$/i.test(reply)) {
+    if (purposeDraft && /^(?:save (?:this |it )?(?:as )?(?:a )?(?:savings )?goal)[.!]?$/i.test(reply)) {
       addMessage('user', reply);
+      if (!canSavePurposeGoal) {
+        addMessage('finch', purposePrompt || [purposeCheck?.detail, purposeCheck?.nextQuestion].filter(Boolean).join(' '));
+        return;
+      }
       await savePurposeGoal();
       return;
     }
@@ -411,9 +419,19 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       return;
     }
 
+    const purposeTurn = purposeDraft && activePurposeTurn(purposeDraft, reply);
+    if (purposeTurn) {
+      const updated = 'updated' in purposeTurn;
+      if (updated && purposePrompt) addMessage('finch', purposePrompt);
+      addMessage('user', reply);
+      if (updated) setPurposeDraft(purposeTurn.updated);
+      else addMessage('finch', purposePrompt || [purposeCheck?.detail, purposeCheck?.nextQuestion].filter(Boolean).join(' '));
+      return;
+    }
+
     const scoped = startPurposeBudget(reply, state.currency);
     if (scoped) {
-      showPurposeBudget(scoped);
+      showPurposeBudget(withOpeningCostEvidence(scoped, reply));
       addMessage('user', reply);
       return;
     }
@@ -437,16 +455,6 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       addMessage('user', reply);
       return;
     }
-    if (purposeDraft && isPurposeBudgetReply(reply)) {
-      const updated = advancePurposeBudget(purposeDraft, reply);
-      if (JSON.stringify(updated) !== JSON.stringify(purposeDraft)) {
-        if (purposePrompt) addMessage('finch', purposePrompt);
-        addMessage('user', reply);
-        setPurposeDraft(updated);
-        return;
-      }
-    }
-
     const ledgerAnswer = answerLedgerQuestion(reply, state, today, readContext.current);
     const guide = ledgerAnswer?.scenario || !isGeneralFinanceQuestion(reply) ? ledgerAnswer : null;
     if (guide && (guide.scenario || isQuestion || isFinanceFollowUp(reply)) && (!activePrompt || isQuestion || guide.scenario)) {
@@ -488,7 +496,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       const purpose = typedSpan(result?.purpose, reply, 90);
       const suggestedDraft = purpose && createPurposeBudget(purpose, state.currency, reply);
       if (suggestedDraft) {
-        showPurposeBudget(suggestedDraft);
+        showPurposeBudget(withOpeningCostEvidence(suggestedDraft, reply));
         return;
       }
       const lookup = lookupPrompt(result?.lookup, result?.detail, reply);
@@ -565,20 +573,32 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
             </div>
           </div>
         </div>}
-        {purposeDraft && <div ref={stage} className="chat-message chat-finch">
+        {purposeDraft && purposeCheck && <div ref={stage} className="chat-message chat-finch">
           <span className="chat-avatar finch-mark" aria-hidden="true" />
-          <div className="chat-content chat-purpose-card" data-purpose-total={purposeDraft.total}>
+          <div className="chat-content chat-purpose-card" data-purpose-total={purposeDraft.total} data-feasibility={purposeCheck.status}>
             <div className="chat-purpose-heading">
               <div><span className="chat-purpose-kicker">Budget draft</span><h2>{title(purposeDraft.purpose)} budget</h2></div>
-              {!purposePrompt && purposeDraft.total !== undefined && <strong>{display(purposeDraft.total)}</strong>}
+              {purposeDraft.total !== undefined && <strong aria-label={'Current cap ' + display(purposeDraft.total)}>{display(purposeDraft.total)}</strong>}
             </div>
-            {purposePrompt ? <p>{purposePrompt}</p> : <>
-              {purposeDraft.timing && <p className="field-help">Timing · {/^\d{4}-\d{2}$/.test(purposeDraft.timing) ? period(purposeDraft.timing) : purposeDraft.timing}</p>}
-              <p className="field-help">Suggested split of your total. Adjust it around the costs you expect.</p>
-              <dl>{purposeSplit.map(item => <div key={item.label} data-purpose-amount={item.amount}><dt>{item.label}</dt><dd>{display(item.amount)}</dd></div>)}</dl>
-            </>}
+            {purposeDraft.previousTotal !== undefined && <p className="chat-purpose-meta">Previous cap · {display(purposeDraft.previousTotal)}</p>}
+            {purposeDraft.timing && <p className="chat-purpose-meta">Timing · {/^\d{4}-\d{2}$/.test(purposeDraft.timing) ? period(purposeDraft.timing) : purposeDraft.timing}</p>}
+            {purposePrompt && <p>{purposePrompt}</p>}
+            {(!purposePrompt || purposeCheck.lines.length > 0) && purposeCheck.status !== 'needs-cap' && <div className="chat-purpose-check">
+              <strong>{purposeCheck.label}</strong>
+              <p>{purposeCheck.detail}</p>
+              {purposeCheck.nextQuestion && <p>{purposeCheck.nextQuestion}</p>}
+            </div>}
+            {purposeCheck.lines.length > 0 && <dl aria-label="Costs you provided">{purposeCheck.lines.map(item => <div key={item.label} data-purpose-cost={item.amount}><dt>{item.label}</dt><dd>{item.covered ? 'Covered' : display(item.amount)}</dd></div>)}</dl>}
+            {purposeSplit.length > 0 && <div className="chat-purpose-allocation">
+              <p className="field-help">Suggested allocations based on your cap.</p>
+              <dl aria-label="Suggested allocations">{purposeSplit.map(item => <div key={item.label} data-purpose-amount={item.amount}><dt>{item.label}</dt><dd>{display(item.amount)}</dd></div>)}</dl>
+            </div>}
             <div className="planning-options">
-              {!purposePrompt && <button type="button" className="btn btn-primary btn-small" disabled={locked} onClick={() => void savePurposeGoal()}><Target size={15} aria-hidden="true" /> Save as savings goal</button>}
+              {canSavePurposeGoal && <button type="button" className="btn btn-primary btn-small" disabled={locked} onClick={() => void savePurposeGoal()}><Target size={15} aria-hidden="true" /> {isTravelPurpose(purposeDraft.purpose) && purposeCheck.status !== 'within' ? 'Save cap as savings goal' : 'Save as savings goal'}</button>}
+              {purposeDraft.previousTotal !== undefined && <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => {
+                setPurposeDraft({ ...purposeDraft, total: purposeDraft.previousTotal, previousTotal: undefined, issue: undefined });
+                setNotice('');
+              }}>Restore previous cap</button>}
               <button type="button" className="btn btn-ghost btn-small" disabled={locked} onClick={() => { setPurposeDraft(null); setNotice(''); addMessage('finch', 'Budget draft discarded.'); }}>Discard budget</button>
             </div>
           </div>

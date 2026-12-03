@@ -232,6 +232,20 @@
 .chat-purpose-card dl { margin-top: .6rem; }
 .chat-purpose-card dl > div { display: flex; justify-content: space-between; gap: .6rem; padding: .3rem 0; border-top: 1px solid var(--chat-edge); }
 .chat-purpose-card dd { margin: 0; text-align: right; font-weight: 800; }
+.chat-purpose-meta { color: var(--muted); font-size: .76rem; }
+.chat-purpose-check {
+  margin-top: .68rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--chat-edge);
+  border-radius: .6rem;
+  background: #fff;
+}
+.chat-purpose-check > strong { display: block; margin-bottom: .15rem; font-size: .8rem; }
+.chat-purpose-check > p { margin: 0; font-size: .8rem; line-height: 1.55; }
+.chat-purpose-check > p + p { margin-top: .28rem; }
+.chat-purpose-card:is([data-feasibility='over'], [data-feasibility='invalid']) .chat-purpose-check { border-color: #e4c3bb; }
+.chat-purpose-card[data-feasibility='over'] .chat-purpose-check > strong { color: var(--danger); }
+.chat-purpose-allocation { margin-top: .65rem; }
 .ask-finch .chat-working { display: flex; align-items: center; gap: .45rem; color: var(--muted); font-size: .77rem; }
 .ask-finch .chat-working .chat-content { display: inline-flex; align-items: center; gap: .4rem; }
 .ask-finch .chat-working svg { color: var(--brand); }

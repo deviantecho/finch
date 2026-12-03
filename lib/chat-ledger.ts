@@ -60,7 +60,17 @@ const goalDatePattern = new RegExp(
   '\\bby\\s+(?:\\d{4}-\\d{2}|(?:' + months + ')\\s+\\d{4})\\b|\\b(?:in|within|over)\\s+(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\s+(?:months?|years?)\\b', 'gi',
 );
 const wholeDatePattern = new RegExp('\\b(?:on\\s+)?(' + isoDate + '|' + slashDate + '|today|yesterday|tomorrow)\\b', 'gi');
-const unsupportedDatePattern = /\b(?:last\s+(?:night|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:on\s+(?:the\s+)?)(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|[0-9]{1,2}(?:st|nd|rd|th)))\b/gi;
+const weekday = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)';
+const namedTransactionDate = '(?:' + months + ')(?:\\s+(?:\\d{4}|\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?))?';
+const shortSlashDate = '\\d{1,2}\\s*/\\s*\\d{1,2}(?:\\s*/\\s*\\d{2})?';
+const unsupportedDatePattern = new RegExp('\\b(?:(?:last|this|previous|next)\\s+(?:night|week|month|' +
+  weekday + '|' + namedTransactionDate + ')|(?:on|in|during)\\s+(?:(?:the\\s+)?(?:' + weekday +
+  '|\\d{1,2}(?:st|nd|rd|th)(?:\\s+(?:of\\s+)?' + namedTransactionDate + ')?)|' + namedTransactionDate +
+  '|' + shortSlashDate + '(?!\\s*/)))\\b', 'gi');
+const shortDateReply = new RegExp('^' + shortSlashDate + '[.!]?$', 'i');
+const unclearAmountPattern = /(?<![\p{L}\p{N}])(?:(?:\p{Sc}|[A-Z]{3}\s+|[Rr][Ss]\.?\s*)?\d[\d,.]*(?:\s*[/⁄+*×÷–—-]\s*(?:\p{Sc}\s*)?\d[\d,.]*|[eE][+-]?\d+)|(?:\p{Sc}\s*)?\d+(?:\.\d+){2,}|[+−-]\s*(?:\p{Sc}\s*|[A-Z]{3}\s+)\d[\d,.]*)(?![\p{L}\p{N}])/gu;
+const transactionRateSuffix = new RegExp('^\\s*(?:(?:' + CURRENCIES.join('|') +
+  '|rupees?|dollars?|euros?|pounds?|yen)\\s*)?(?:(?:/|per\\s+|(?:an?|each|every)\\s+)\\s*(?:d|days?|nights?|wks?|weeks?|mos?|months?|yrs?|years?|hours?|people|persons?|items?|units?)|daily|weekly|monthly|yearly|annually|each)\\b', 'i');
 const unsupportedBillSchedule = /\b(?:weekly|fortnightly|quarterly|annually|yearly|every\s+(?:week|fortnight|quarter|year)|(?:per|a|each)\s+(?:week|year))\b/i;
 const monthlySchedule = /\b(?:monthly|(?:each|every|per|a) month)\b/i;
 const readQuestion = /^(?:(?:please|can you|could you|would you)\s+)*(?:what|why|when|where|which|how|did|do i|have i|show|list|review|tell me|summari[sz]e|analy[sz]e|check|explain|find)\b/i;
@@ -117,11 +127,12 @@ function daysEarlier(today: string) {
   return date.toISOString().slice(0, 10);
 }
 
-function transactionDate(message: string, today: string, currency: string) {
+function transactionDate(message: string, today: string, currency: string, awaitingDate: boolean) {
   const matches = [...message.matchAll(wholeDatePattern)];
-  const unclear = unsupportedDatePattern.test(message);
-  unsupportedDatePattern.lastIndex = 0;
-  const withoutDate = message.replace(wholeDatePattern, ' ').replace(unsupportedDatePattern, ' ');
+  const withoutExactDate = message.replace(wholeDatePattern, ' ');
+  const shortReply = awaitingDate && shortDateReply.test(withoutExactDate.trim());
+  const withoutDate = shortReply ? '' : withoutExactDate.replace(unsupportedDatePattern, ' ');
+  const unclear = shortReply || withoutDate !== withoutExactDate;
   if (matches.length !== 1 || unclear) return { date: undefined, seen: matches.length > 0 || unclear, withoutDate };
   const dateText = matches[0][1].toLowerCase();
   if (dateText === 'today' || dateText === 'yesterday') return { date: dateText === 'today' ? today : daysEarlier(today), seen: true, withoutDate };
@@ -147,13 +158,18 @@ function recurringDay(message: string, awaitingDay: boolean) {
   return { day: day >= 1 && day <= 31 ? day : undefined, seen: Boolean(standalone || matches.length), withoutDate };
 }
 
-function enteredAmounts(message: string, currency: string, allowZero: boolean) {
+function enteredAmounts(message: string, currency: string, allowZero: boolean, isTransaction = false) {
+  const simpleAmounts = message.replace(unclearAmountPattern, ' ');
+  if (simpleAmounts !== message) {
+    return { found: true, ambiguous: false, amount: undefined, withoutAmount: simpleAmounts, unclearNotation: true, rate: false };
+  }
   const matches = [...message.matchAll(amountPattern)].filter(match => {
     const after = message.slice(match.index + match[0].length);
     return !/^(?:[-/]\s*\d|-\p{L}|[ \t]*(?:%|months?\b|weeks?\b|days?\b|years?\b))/iu.test(after);
   }).map(match => {
     let marker = match.groups?.marker ?? '';
     const tail = message.slice(match.index + match[0].length);
+    const rate = isTransaction ? transactionRateSuffix.exec(tail)?.[0] : undefined;
     const quantity = (match.groups?.quantity ?? '').replace(/(?:[Ll])$/, currency === 'INR' ? ' lakh' : 'L');
     // Uppercase command words can resemble ISO codes.
     if (/^[A-Z]{3}$/i.test(marker) && !CURRENCIES.includes(marker.toUpperCase())) marker = '';
@@ -163,7 +179,7 @@ function enteredAmounts(message: string, currency: string, allowZero: boolean) {
     }
     const prefix = match.groups?.marker && !marker ? match.groups.marker : '';
     const index = match.index + prefix.length;
-    return { start: index, end: match.index + match[0].length, amount: parsePlanAmount(marker + ' ' + quantity, currency, allowZero) };
+    return { start: index, end: match.index + match[0].length + (rate?.length ?? 0), amount: parsePlanAmount(marker + ' ' + quantity, currency, allowZero), rate: Boolean(rate) };
   });
   const selected = matches.length === 1 ? matches[0] : undefined;
   return {
@@ -171,6 +187,8 @@ function enteredAmounts(message: string, currency: string, allowZero: boolean) {
     ambiguous: matches.length > 1,
     amount: selected?.amount,
     withoutAmount: selected ? message.slice(0, selected.start) + ' ' + message.slice(selected.end) : message,
+    unclearNotation: false,
+    rate: matches.some(match => match.rate),
   };
 }
 
@@ -308,6 +326,7 @@ function existingTurn(reply: string, state: FinanceState, explicit?: ExistingReq
     if (name) fields.name = name;
   }
   if (amounts.ambiguous) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'I found more than one amount. Tell me the single amount to use.' });
+  if (amounts.unclearNotation) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'Enter one exact amount in ' + state.currency + ' so I can update the draft.' });
   if (amounts.found && amounts.amount === undefined) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'Enter a valid amount in ' + state.currency + ' for this workspace.' });
   if (needsDay) return reviewDraft(kind, fields, state, { field: 'day', prompt: 'Which day of the month is the bill due? Enter a day from 1 to 31.' });
   if (!explicit && previous?.ready && JSON.stringify(fields) === JSON.stringify(previous.fields)) return null;
@@ -331,7 +350,7 @@ export function parseLedgerTurn(message: string, state: FinanceState, today: str
   const awaiting = continueDraft ? previous.field : undefined;
   let content = reply;
   if (kind === 'transaction') {
-    const when = transactionDate(content, today, state.currency);
+    const when = transactionDate(content, today, state.currency, awaiting === 'date');
     if (when.seen) fields.date = when.date;
     else if (!continueDraft) fields.date = today;
     content = when.withoutDate;
@@ -349,8 +368,8 @@ export function parseLedgerTurn(message: string, state: FinanceState, today: str
     if (deadline) fields.targetMonth = deadline;
     content = content.replace(goalDatePattern, ' ');
   }
-  const amounts = enteredAmounts(content, state.currency, kind === 'budget');
-  if (amounts.found) fields.amount = amounts.amount;
+  const amounts = enteredAmounts(content, state.currency, kind === 'budget', kind === 'transaction');
+  if (amounts.found) fields.amount = amounts.rate ? undefined : amounts.amount;
   if (amounts.ambiguous) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'I found more than one amount. Tell me about one entry and the amount to use.' });
   content = amounts.withoutAmount;
   if (kind === 'budget' && budgetUpdate.test(reply)) fields.allowBudgetUpdate = true;
@@ -366,6 +385,8 @@ export function parseLedgerTurn(message: string, state: FinanceState, today: str
     else if (!fields.category && fields.name) fields.category = rememberedCategory(state, fields.name, kind, fields.type) ?? categoryIn(fields.name, allowed);
   }
   if (!intent && previous?.ready && !amounts.found && JSON.stringify(fields) === JSON.stringify(previous.fields)) return null;
+  if (amounts.rate) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'That looks like a rate. What exact total was paid in ' + state.currency + '?' });
+  if (amounts.unclearNotation) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'Enter one exact amount in ' + state.currency + ' so I can update the draft.' });
   if (amounts.found && amounts.amount === undefined) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'Enter a valid amount in ' + state.currency + ' for this workspace.' });
   return reviewDraft(kind, fields, state);
 }
