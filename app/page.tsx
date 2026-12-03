@@ -327,7 +327,7 @@ export default function Finch() {
     <div className="ask-finch-slot" hidden={page !== 'Ask Finch'}><MoneyPlanner
       key={JSON.stringify([mode, mode === 'personal' ? user?.username || user?.email : null, currency, chatEpoch])}
       state={state} mode={mode} today={today()} visible={page === 'Ask Finch'} asOf={mode === 'demo' ? '2026-12-01' : today()}
-      canUseAI={liveReviewAvailable} busy={busy}
+      canUseAI={aiConfigured} busy={busy}
       onEvidence={setEvidence} onTransactions={() => navigate('Transactions')}
       onSave={(next, action, detail) => {
         if (current.current !== state) { notify('The ledger changed. Check the updated plan before saving.', true); return Promise.resolve(false); }

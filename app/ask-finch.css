@@ -195,6 +195,7 @@
 .chat-content { min-width: 0; max-width: 65ch; padding-top: .02rem; overflow-wrap: anywhere; }
 .ask-finch .chat-content > p { white-space: pre-wrap; }
 .ask-finch .chat-message .answer-text { font-size: inherit; line-height: inherit; }
+.chat-reply-source { display: block; margin-bottom: .18rem; color: var(--muted); font-size: .7rem; font-weight: 700; }
 .ask-finch .chat-message .answer-text p { white-space: normal; }
 .ask-finch .chat-message .chat-content > strong { font-weight: 800; }
 .ask-finch .chat-message .evidence-link { margin-top: .3rem; }

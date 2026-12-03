@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronLeft, ListChecks, LoaderCircle, Plane, Plus, ScanLine, ShieldCheck, Sparkles, Target, Wallet } from 'lucide-react';
 import { applyLedgerDraft, parseLedgerTurn, type LedgerTurnDraft } from '@/lib/chat-ledger';
-import { answerLedgerQuestion } from '@/lib/chat-insights';
+import { answerLedgerQuestion, type LedgerAnswer } from '@/lib/chat-insights';
+import { guidedFinanceReply, isChatQuestion, isFinanceFollowUp, isGeneralFinanceQuestion, isPurposeBudgetReply, lookupPrompt, startsMoneyPlan, typedSpan, type FinanceChatReply } from '@/lib/chat-conversation';
 import { ReviewAnswer } from './review-answer';
 import { money, normalizeDescription, type FinanceState, type Finding, type PlanProfile } from '@/lib/finance';
 import { applyMoneyPlan, buildMoneyPlan, draftCashFlow, planActionFinding, type MoneyPlan, type PlanAction } from '@/lib/money-plan';
 import { interpretPlanReply, nextPlanQuestion, PRIORITY_LABELS, type PlanQuestion } from '@/lib/plan-intake';
-import { advancePurposeBudget, purposeBudgetBreakdown, purposeBudgetPrompt, startPurposeBudget, type PurposeBudget } from '@/lib/chat-purpose';
+import { advancePurposeBudget, createPurposeBudget, purposeBudgetBreakdown, purposeBudgetPrompt, startPurposeBudget, type PurposeBudget } from '@/lib/chat-purpose';
 import { Modal } from './modal';
 
 type Props = {
@@ -21,7 +22,7 @@ type Props = {
   onEvidence: (finding: Finding) => void;
   onTransactions: () => void;
 };
-type ChatReply = { id: number; actor: 'finch' | 'user'; text: string; evidence?: Finding; markdown?: boolean };
+type ChatReply = { id: number; actor: 'finch' | 'user'; text: string; evidence?: Finding; markdown?: boolean; live?: boolean };
 const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const period = (value: string, short = false) => new Date(`${value}-01T12:00:00Z`).toLocaleDateString('en', { month: short ? 'short' : 'long', year: 'numeric', timeZone: 'UTC' });
 
@@ -181,10 +182,6 @@ const starterPrompts = [
   { label: 'Plan a trip budget', detail: 'Break down a travel budget', request: 'Help me plan a budget for travel', icon: Plane },
   { label: 'Plan monthly budgets', detail: 'Use your spending history', request: 'Plan my budgets', icon: Wallet },
 ];
-const asksForPlan = (reply: string) => /^(?:please\s+)?(?:new plan|(?:start|create|build|make|draft)\s+(?:a |my |another )?(?:money |monthly |budget )?plan|plan (?:my money|my month|my budgets)|(?:help me )?plan (?:a budget|my budget|for\b)|(?:help me )?(?:set(?: up)?|make|suggest|recommend)\s+(?:my |some |monthly )?budgets)\b/i.test(reply)
-  || /\b(?:want to|need to|help me)\s+save\b[^.!?]{0,90}\bfor\b/i.test(reply);
-const asksForRead = (reply: string) => /^(?:how|what|where|which|when|why|show|check|review|compare|do i|can i afford|did i|tell me|am i|are my|is my|any bills|and)\b/i.test(reply);
-const followUp = (reply: string) => /^(?:and\b|what about\b|how about\b|why\b|compare that\b|(?:this|last|next)\s+(?:month|week)\b)/i.test(reply);
 
 export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy, onSave, onEvidence, onTransactions }: Props) {
   const [profile, setProfile] = useState<PlanProfile>(() => state.planProfile ?? {});
@@ -200,16 +197,19 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const [selection, setSelection] = useState<Record<string, boolean>>({});
   const [answer, setAnswer] = useState('');
   const [choices, setChoices] = useState<string[]>([]);
-  const [aiConsent, setAIConsent] = useState(false);
+  const [aiConsent, setAIConsent] = useState(mode === 'demo');
   const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState('');
   const request = useRef<AbortController | null>(null);
-  const lastQuestion = useRef('');
   const readContext = useRef('');
+  const providerHistory = useRef<{ role: 'user'; content: string }[]>([]);
+  const previousLiveAnswer = useRef('');
   const textarea = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const tail = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
+  const recentMessage = useRef<HTMLDivElement>(null);
+  const previousStage = useRef('');
 
   useEffect(() => () => request.current?.abort(), []);
   const plan = useMemo(() => buildMoneyPlan(state, profile, asOf), [state, profile, asOf]);
@@ -218,6 +218,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   const activePrompt = question && !showDraft ? questionText(question, profile, plan.typicalIncome, value => money(value, state.currency)) : null;
   const purposePrompt = purposeDraft ? purposeBudgetPrompt(purposeDraft) : '';
   const purposeSplit = purposeDraft?.total === undefined ? [] : purposeBudgetBreakdown(purposeDraft);
+  const stageKey = purposeDraft ? JSON.stringify(purposeDraft) : ledgerDraft ? JSON.stringify(ledgerDraft) : showDraft ? 'plan' : question ?? '';
   const showWelcome = !messages.length && !planning && !ledgerDraft && !purposeDraft;
   const locked = busy || reading;
   const display = (value: number) => money(value, state.currency);
@@ -227,16 +228,23 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     const transcript = log.current;
     if (!visible || !transcript) return;
     const stageBox = stage.current?.getBoundingClientRect();
+    const transcriptBox = transcript.getBoundingClientRect();
     if (showWelcome) transcript.scrollTop = 0;
-    else if (stageBox && !reading) transcript.scrollTop += stageBox.top - transcript.getBoundingClientRect().top - 20;
+    else if (stageBox && !reading && previousStage.current !== stageKey) transcript.scrollTop += stageBox.top - transcriptBox.top - 20;
+    else if (stageBox && !reading && recentMessage.current) {
+      const replyBox = recentMessage.current.getBoundingClientRect();
+      if (replyBox.top < transcriptBox.top || replyBox.bottom > transcriptBox.bottom) transcript.scrollTop += replyBox.top - transcriptBox.top - 20;
+    }
     else if (tail.current) transcript.scrollTop = transcript.scrollHeight;
-  }, [visible, messages, question, ledgerDraft, purposeDraft, showDraft, showWelcome, reading]);
+    if (!reading) previousStage.current = stageKey;
+  }, [visible, messages, stageKey, showWelcome, reading]);
 
-  function addMessage(actor: ChatReply['actor'], text: string, evidence?: Finding, markdown = false) {
-    setMessages(previous => [...previous.slice(-39), { id: (previous.at(-1)?.id ?? 0) + 1, actor, text, evidence, markdown }]);
+  function addMessage(actor: ChatReply['actor'], text: string, evidence?: Finding, markdown = false, live = false) {
+    setMessages(previous => [...previous.slice(-39), { id: (previous.at(-1)?.id ?? 0) + 1, actor, text, evidence, markdown, live }]);
   }
 
   function resetPlan(next: PlanProfile, displayDraft = false) {
+    readContext.current = '';
     setProfile(next);
     setPlanning(true);
     setPlanPaused(false);
@@ -282,7 +290,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     planReply(label, next, skipQuestion);
   }
 
-  async function modelRequest(path: string, payload: object, timeout: number) {
+  async function modelRequest<T>(path: string, payload: object, timeout: number): Promise<T | null> {
     const controller = new AbortController();
     request.current = controller;
     setReading(true);
@@ -291,7 +299,10 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]),
       });
-      return result.ok ? await result.json() : null;
+      if (path === '/api/chat' && result.status === 429) {
+        setNotice('Today’s live AI allowance is used up. Guided finance tools are still available.');
+      }
+      return result.ok ? await result.json() as T : null;
     } catch {
       return null;
     } finally {
@@ -322,7 +333,9 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     if (locked || !ledgerDraft?.ready) return;
     try {
       const next = applyLedgerDraft(state, ledgerDraft);
-      const label = { transaction: 'Transaction saved', budget: 'Budget saved', bill: 'Recurring bill saved', goal: 'Savings goal saved' }[ledgerDraft.kind];
+      const label = ledgerDraft.fields.change === 'bill-update' ? 'Recurring bill updated'
+        : ledgerDraft.fields.change ? 'Savings progress updated'
+        : { transaction: 'Transaction saved', budget: 'Budget saved', bill: 'Recurring bill saved', goal: 'Savings goal saved' }[ledgerDraft.kind];
       if (await onSave(next, label, 'Approved in Ask Finch.')) {
         setLedgerDraft(null);
         setNotice('');
@@ -350,12 +363,27 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     }
   }
 
+  function showPurposeBudget(draft: PurposeBudget) {
+    readContext.current = '';
+    if (planning) { setPlanning(false); setPlanPaused(true); }
+    setLedgerDraft(null);
+    setPurposeDraft(draft);
+  }
+
+  function showLedgerAnswer(guide: LedgerAnswer) {
+    readContext.current = guide.contextQuestion;
+    addMessage('finch', guide.answer, guide.evidence);
+  }
+
   async function send(value: string) {
     const reply = value.trim();
     if (!reply || locked || request.current) return;
     setAnswer('');
     setNotice('');
-    if (purposeDraft?.total && /^(?:save (?:this |it )?(?:as )?(?:a )?(?:savings )?goal)[.!]?$/i.test(reply)) {
+    const useAI = canUseAI && aiConsent;
+    const history = providerHistory.current;
+    if (useAI) providerHistory.current = [...history.slice(-5), { role: 'user', content: reply }];
+    if (purposeDraft?.total && !purposePrompt && /^(?:save (?:this |it )?(?:as )?(?:a )?(?:savings )?goal)[.!]?$/i.test(reply)) {
       addMessage('user', reply);
       await savePurposeGoal();
       return;
@@ -385,14 +413,23 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
 
     const scoped = startPurposeBudget(reply, state.currency);
     if (scoped) {
-      if (planning) { setPlanning(false); setPlanPaused(true); }
-      setLedgerDraft(null);
-      setPurposeDraft(scoped);
+      showPurposeBudget(scoped);
       addMessage('user', reply);
       return;
     }
-    const planRequest = asksForPlan(reply) && (!activePrompt || /^(?:please\s+)?(?:new plan|start (?:a |another )?(?:money )?plan)\b/i.test(reply));
-    if (planRequest) {
+    const isQuestion = isChatQuestion(reply);
+    const directDraft = !isQuestion ? parseLedgerTurn(reply, state, today) : null;
+    if (directDraft) {
+      readContext.current = '';
+      if (planning) { setPlanning(false); setPlanPaused(true); }
+      setPurposeDraft(null);
+      const draft = ledgerDraft ? parseLedgerTurn(reply, state, today, ledgerDraft) ?? directDraft : directDraft;
+      if (ledgerDraft && !ledgerDraft.ready && ledgerDraft.kind === draft.kind) addMessage('finch', ledgerDraft.prompt);
+      setLedgerDraft(draft);
+      addMessage('user', reply);
+      return;
+    }
+    if (startsMoneyPlan(reply)) {
       const { incomeMode, monthlyIncome, protectedCategories } = state.planProfile ?? {};
       const base = { incomeMode, monthlyIncome, protectedCategories };
       const draft = interpretPlanReply(reply, 'priority', base, state.currency, plan.month);
@@ -400,67 +437,82 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
       addMessage('user', reply);
       return;
     }
-    const draft = !asksForRead(reply) ? parseLedgerTurn(reply, state, today, ledgerDraft ?? undefined) : null;
-    if (purposeDraft && !asksForRead(reply) && !draft) {
+    if (purposeDraft && isPurposeBudgetReply(reply)) {
       const updated = advancePurposeBudget(purposeDraft, reply);
-      if (purposePrompt || JSON.stringify(updated) !== JSON.stringify(purposeDraft)) {
+      if (JSON.stringify(updated) !== JSON.stringify(purposeDraft)) {
         if (purposePrompt) addMessage('finch', purposePrompt);
         addMessage('user', reply);
         setPurposeDraft(updated);
         return;
       }
     }
-    if (draft) {
-      setPurposeDraft(null);
-      if (ledgerDraft && !ledgerDraft.ready && ledgerDraft.kind === draft.kind) addMessage('finch', ledgerDraft.prompt);
-      setLedgerDraft(draft);
-      addMessage('user', reply);
-      return;
-    }
-    if (activePrompt && question && (!asksForRead(reply) || editing)) {
-      let signals: unknown;
-      if (canUseAI && aiConsent) {
-        const result = await modelRequest('/api/plan/interpret', { mode, currency: state.currency, question, message: reply, consent: true }, 15_000);
-        signals = result?.signals;
-      }
-      const next = interpretPlanReply(reply, question, profile, state.currency, plan.month, signals);
-      planReply(reply, next);
-      if (JSON.stringify(next) === JSON.stringify(profile)) {
-        setForcedDraft(false);
-        if (editing) setEditing(editing);
-        addMessage('finch', 'I need a little more detail for that answer. You can also choose a quick reply.');
-      }
-      return;
-    }
 
-    if (planning) { setPlanning(false); setPlanPaused(true); }
-    addMessage('user', reply);
-    const recent = lastQuestion.current;
-    const isFollowUp = Boolean(recent && followUp(reply));
-    const guide = answerLedgerQuestion(reply, state, today, readContext.current || recent);
-    if (guide) {
-      readContext.current = guide.contextQuestion ?? reply;
-      lastQuestion.current = isFollowUp ? recent : reply;
+    const ledgerAnswer = answerLedgerQuestion(reply, state, today, readContext.current);
+    const guide = ledgerAnswer?.scenario || !isGeneralFinanceQuestion(reply) ? ledgerAnswer : null;
+    if (guide && (guide.scenario || isQuestion || isFinanceFollowUp(reply)) && (!activePrompt || isQuestion || guide.scenario)) {
+      addMessage('user', reply);
+      showLedgerAnswer(guide);
+      return;
     }
-    const useModel = canUseAI && aiConsent && (!guide || /^(?:why|how can|suggest|explain|help me understand)\b/i.test(reply));
-    if (useModel) {
-      const questionText = isFollowUp ? ('Earlier question: ' + recent + '\nFollow-up: ' + reply).slice(0, 1500) : reply;
-      const result = await modelRequest('/api/review', {
-        mode, month: (mode === 'demo' ? plan.referenceMonth : today.slice(0, 7)), question: questionText, consent: true,
-        ...(mode === 'demo' ? { state } : {}),
-      }, 95_000);
-      if (result?.mode === 'live' && typeof result.answer === 'string') {
-        lastQuestion.current = isFollowUp ? recent : reply;
-        if (!guide && !isFollowUp) readContext.current = reply;
-        addMessage('finch', result.answer, undefined, true);
+    if (ledgerDraft && !isQuestion && !/^(?:help|plan|suggest|explain|i (?:want|need) to)\b/i.test(reply)) {
+      const draft = parseLedgerTurn(reply, state, today, ledgerDraft);
+      if (draft) {
+        if (!ledgerDraft.ready) addMessage('finch', ledgerDraft.prompt);
+        addMessage('user', reply);
+        setLedgerDraft(draft);
         return;
       }
     }
+    if (activePrompt && question && !isQuestion) {
+      const next = interpretPlanReply(reply, question, profile, state.currency, plan.month);
+      if (JSON.stringify(next) !== JSON.stringify(profile)) {
+        planReply(reply, next);
+        return;
+      }
+      if (useAI && reply.length <= 160 && !/\b(?:plan for|help me|suggest|give me|explain)\b/i.test(reply)) {
+        const result = await modelRequest<{ signals?: unknown }>('/api/plan/interpret', { mode, currency: state.currency, question, message: reply, consent: true }, 15_000);
+        const interpreted = result?.signals && interpretPlanReply(reply, question, profile, state.currency, plan.month, result.signals);
+        if (interpreted && JSON.stringify(interpreted) !== JSON.stringify(profile)) {
+          planReply(reply, interpreted);
+          return;
+        }
+      }
+    }
+
+    addMessage('user', reply);
+    if (useAI) {
+      const result = await modelRequest<FinanceChatReply>('/api/chat', {
+        mode, currency: state.currency, message: reply, history, consent: true,
+        ...(previousLiveAnswer.current ? { previousAnswer: previousLiveAnswer.current.slice(0, 1200) } : {}),
+      }, 25_000);
+      const purpose = typedSpan(result?.purpose, reply, 90);
+      const suggestedDraft = purpose && createPurposeBudget(purpose, state.currency, reply);
+      if (suggestedDraft) {
+        showPurposeBudget(suggestedDraft);
+        return;
+      }
+      const lookup = lookupPrompt(result?.lookup, result?.detail, reply);
+      const researched = lookup && answerLedgerQuestion(lookup, state, today, readContext.current);
+      if (researched) {
+        showLedgerAnswer(researched);
+        return;
+      }
+      if (result?.answer) {
+        previousLiveAnswer.current = result.answer;
+        addMessage('finch', result.answer, undefined, true, true);
+        return;
+      }
+      if (result?.reason === 'unavailable') setNotice('Live AI is temporarily unavailable. Guided finance tools are still available.');
+    }
     if (guide) {
-      addMessage('finch', guide.answer, guide.evidence);
+      showLedgerAnswer(guide);
       return;
     }
-    addMessage('finch', 'Try asking how much you spent in a category, what bills are due, or how much is left in a budget. To make a change, tell me what you’d like to log or set.');
+    if (purposeDraft && purposePrompt && /\b(?:not sure|don['’]?t know|no idea|no budget|estimate)\b/i.test(reply)) {
+      addMessage('finch', 'Start with any cost you already know for ' + purposeDraft.purpose + ', or choose the most you’d be comfortable spending. A rough cap is enough to compare trade-offs and leave a buffer.');
+      return;
+    }
+    addMessage('finch', guidedFinanceReply(reply));
   }
 
   return <section className="ask-finch" aria-label="Chat with Finch">
@@ -493,10 +545,11 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
             </button>
           </div>
         </div>}
-        {messages.map(item => <div className={'chat-message chat-' + item.actor} key={item.id}>
+        {messages.map((item, index) => <div className={'chat-message chat-' + item.actor} key={item.id} ref={index === messages.length - 1 ? recentMessage : undefined}>
           {item.actor === 'finch' && <span className="chat-avatar finch-mark" aria-hidden="true" />}
           <div className="chat-content">
             <span className="sr-only">{item.actor === 'finch' ? 'Finch' : 'You'}. </span>
+            {item.live && <span className="chat-reply-source">AI reply</span>}
             {item.markdown ? <ReviewAnswer answer={item.text} /> : <p>{item.text}</p>}
             {item.evidence && <button className="evidence-link" onClick={() => onEvidence(item.evidence!)}>See transactions <ArrowRight size={13} aria-hidden="true" /></button>}
           </div>
@@ -565,12 +618,15 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
         <textarea ref={textarea} aria-label="Message Finch" className="textarea" maxLength={500} rows={2} value={answer} disabled={locked} placeholder="Message Finch" onChange={event => setAnswer(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(answer); } }} />
         <div className="chat-entry-actions">
-          {canUseAI ? <button type="button" className="chat-mode-toggle" disabled={locked} aria-pressed={aiConsent} aria-describedby="chat-mode-description" onClick={() => setAIConsent(previous => !previous)}><Sparkles size={14} aria-hidden="true" /> AI replies <span className="sr-only">via OpenRouter</span></button> : <span />}
+          {canUseAI ? <button type="button" className="chat-mode-toggle" disabled={locked} aria-pressed={aiConsent} aria-describedby="chat-mode-description" onClick={() => {
+            if (aiConsent) { providerHistory.current = []; previousLiveAnswer.current = ''; }
+            setAIConsent(!aiConsent);
+          }}><Sparkles size={14} aria-hidden="true" /> AI replies <span className="sr-only">via OpenRouter</span></button> : <span />}
           <button type="submit" className="btn btn-primary chat-send" aria-label="Send message" disabled={locked || !answer.trim()}><ArrowUp size={19} aria-hidden="true" /></button>
         </div>
       </div>
       <div className="chat-composer-footer">
-        <span className="field-help" id="chat-mode-description">{canUseAI && aiConsent ? 'AI replies can send your question and relevant records to OpenRouter.' : 'You approve any changes to your ledger.'}</span>
+        <span className="field-help" id="chat-mode-description">{canUseAI && aiConsent ? 'Recent chat messages can go to OpenRouter. Ledger checks run in Finch.' : 'You approve any changes to your ledger.'}</span>
       </div>
     </form>
     {contextOpen && visible && <Modal title="Ledger context" className="chat-context-drawer" onClose={() => setContextOpen(false)}><PlanningContext {...{ plan, profile, display }} /></Modal>}

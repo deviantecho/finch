@@ -1,6 +1,6 @@
 # Finch — Your money, in the clear
 
-A personal-finance workspace that turns an expense ledger into an evidence-backed money review. Track spending, plan category budgets, reconcile recurring bills, and ask a bounded AI agent to investigate what changed.
+A conversational personal-finance workspace. Use Ask Finch to make plans, track spending, compare scenarios and prepare changes to your ledger. Run a Money Review when you want a deeper investigation into what changed.
 
 Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
 
@@ -38,15 +38,15 @@ The interface uses light blue surfaces, navy accents and a sidebar, a large bala
 
 ### Ask Finch
 
-Finch opens to **Ask Finch**. Ask what you spent, what bills are due or how much remains in a budget. Tell Finch what you spent or what monthly limit or bill you want to add. Finch asks for missing details and shows a draft to approve. You can also start from a quick reply.
+Finch opens to **Ask Finch**. Ask what you spent, what bills are due, whether a purchase fits or how much to save each month. Finch can also estimate a debt payoff from a balance, APR and monthly payment supplied in chat. Tell Finch what you spent or which monthly limit, bill or goal you want to change. It asks for missing details and shows ledger changes for you to approve.
 
-For a one-off budget, try “Help me plan a budget for travel.” Finch asks for a spending cap, accepts an optional date and drafts a suggested split. You can save the total as a savings goal.
+For a one-off plan, try “Help me plan for shopping for a wedding.” Give Finch a spending cap and optional date. Then try “Reserve ₹5,500 for outfits.” Finch keeps your reservation and redistributes the rest of the cap. You can save the total as a savings goal.
 
 Choose **New plan** for a new objective. Finch brings forward saved income assumptions and spending preferences. Previously approved ledger records stay in place. Answer in your own words or choose **Draft from my ledger** to skip ahead.
 
 Finch uses up to three recent completed calendar months, known bills, and spending recorded so far this month. It compares the proposed category limits and goal pace with the income you chose. When spending history is incomplete, it labels headroom as unknown. Possible bills require consistent payment evidence across three months. Category suggestions show similar payments from the ledger. Check the supporting records and approve the updates you want to apply together.
 
-Saved preferences stay with the workspace and come back with its backup. Finch saves the structured preferences you approve and leaves the interview transcript out of the workspace. Optional OpenRouter assistance interprets a typed reply with your permission. Only the reply, question identifier and currency are sent for interpretation. Money Plan works with guided prompts even when live AI is unavailable, and personal workspaces containing Gmail imports use the guided flow.
+Saved preferences stay with the workspace and come back with its backup. The transcript stays in the open chat. **AI replies** handle broader questions and paraphrases. They are enabled in the fictional demo when the provider is configured, and opt-in for a personal workspace. Broader questions can send recent messages, the previous AI reply, and the workspace currency to OpenRouter. Finch runs ledger lookups and calculates scenarios locally, including those based on Gmail imports.
 
 ## Architecture
 

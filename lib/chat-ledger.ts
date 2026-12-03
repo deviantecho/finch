@@ -1,10 +1,11 @@
 import {
-  CATEGORIES, CURRENCIES, SPENDING_CATEGORIES, money, normalizeDescription, transactionFingerprint,
-  validDate, validateState, type FinanceState, type TransactionType,
+  CATEGORIES, CURRENCIES, MAX_MONEY, SPENDING_CATEGORIES, money, normalizeDescription, transactionFingerprint,
+  validDate, validateState, type Bill, type FinanceState, type Goal, type TransactionType,
 } from './finance';
 import { interpretPlanReply, parsePlanAmount } from './plan-intake';
 
 type EntryKind = 'transaction' | 'budget' | 'bill' | 'goal';
+type ExistingChange = 'bill-update' | 'goal-contribution' | 'goal-progress';
 type Field = 'type' | 'amount' | 'category' | 'name' | 'date' | 'day' | 'schedule' | 'conflict';
 type LedgerFields = {
   amount?: number;
@@ -16,6 +17,7 @@ type LedgerFields = {
   targetMonth?: string;
   allowBudgetUpdate?: boolean;
   unsupportedSchedule?: boolean;
+  change?: ExistingChange;
 };
 
 export type LedgerTurnDraft = {
@@ -27,6 +29,8 @@ export type LedgerTurnDraft = {
   ready: boolean;
   summary?: string;
   priorBudget?: { id: string; limit: number };
+  priorBill?: Bill;
+  priorGoal?: Goal;
 };
 
 const aliases: Record<string, RegExp> = {
@@ -62,6 +66,9 @@ const monthlySchedule = /\b(?:monthly|(?:each|every|per|a) month)\b/i;
 const readQuestion = /^(?:(?:please|can you|could you|would you)\s+)*(?:what|why|when|where|which|how|did|do i|have i|show|list|review|tell me|summari[sz]e|analy[sz]e|check|explain|find)\b/i;
 const actionVerb = /\b(?:add|create|set(?: up)?|record|log|track|schedule|register|update|change|adjust|raise|lower|increase|decrease|replace)\b/i;
 const budgetUpdate = /\b(?:set|update|change|adjust|raise|lower|increase|decrease|replace)\b/i;
+const billUpdateCommand = /^(?:(?:please|can you|could you|would you)\s+)*(?:update|change|adjust|set)\s+(?:(?:the|my|our)\s+)?([^\n]+?)\s+(?:(?:monthly|recurring)\s+)?(?:bill|subscription)\b\s*(.*)$/i;
+const goalContributionCommand = /^(?:(?:please|can you|could you|would you)\s+)*(?:add|record|put|(?:i\s+)?saved)\s+(.+?)\s+(?:to|towards?|for)\s+(?:(?:the|my|our)\s+)?(.*?)\b(?:savings\s+)?goal\s*[.!]?$/i;
+const goalProgressCommand = /^(?:(?:please|can you|could you|would you)\s+)*(?:update|change|set|record)\s+(?:(?:the\s+)?progress\s+(?:on|for)\s+(?:(?:the|my|our)\s+)?(.+?)\s+(?:savings\s+)?goal\b|(?:(?:the|my|our)\s+)?(.+?)\s+(?:savings\s+)?goal\s+(?:progress|saved(?:\s+amount)?)\b)\s*(.*)$/i;
 const currencyWords = /\b(?:rupees?|dollars?|pounds?|euros?|yen)\b/gi;
 const filler = /[.,!?:;]+$/g;
 
@@ -88,6 +95,7 @@ function entryKind(message: string): EntryKind | undefined {
     /^\s*(?:(?:please|can you|could you)\s+)*(?:add|create|set up|schedule|register)\b.*\bbill\b/i.test(message) ||
     monthlySchedule.test(message) && (/\b(?:bill|subscription)\b/i.test(message) || !transactionType(message)))) return 'bill';
   if (/^my\s/i.test(message) && monthlySchedule.test(message) && /\d/.test(message) && categoryIn(message, ['housing', 'subscriptions'])) return 'bill';
+  if (/^i\s+pay\b/i.test(message) && monthlySchedule.test(message) && /\d/.test(message)) return 'bill';
   if (command && /\b(?:transactions?|expense|income|refund|transfer|payment|spent|paid)\b/i.test(message)) return 'transaction';
   if (/^(?:please\s+)?(?:log|record)\b/i.test(message) && /\d/i.test(message)) return 'transaction';
   if (/^(?:i (?:just )?)?(?:spent|paid|bought|purchased|earned|received|got paid|got (?:an?|\d)|transferred|was refunded)\b/i.test(message)) return 'transaction';
@@ -176,7 +184,7 @@ function nameIn(message: string, kind: EntryKind, isFollowUp: boolean) {
   const withCue = /\b(?:for|at|from|to|toward|on|named|called)\s+([^\n]+)$/i.exec(withoutExtras)?.[1];
   const description = withCue ?? withoutExtras
     .replace(/^\s*((?:please|can you|could you|i(?: just)?)\s+)+/i, '')
-    .replace(/^\s*(?:add|create|set(?:\s+up)?|record|log|track|schedule|register|update|change|adjust|bought|purchased|spent|earned|got paid|paid|received|transferred)\s*/i, '')
+    .replace(/^\s*(?:add|create|set(?:\s+up)?|record|log|track|schedule|register|update|change|adjust|bought|purchased|spent|earned|got paid|paid|pay|received|transferred)\b\s*/i, '')
     .replace(/^\s*(?:(?:a|an|the|my|new|recurring|regular|bill|saving(?:s)?|goal|target|transaction|expense|income|amount|transfer|refund)(?:\s+|$))+/i, '')
     .replace(/\b(?:recurring bill|(?:monthly )?bill|(?:savings )?goal|transaction|expense|income|refund)\s*$/i, '');
   const name = description.trim().replace(/^(?:a|an|the|my)\s+/i, '').trim().replace(/^[:;,.—-]+|[:;,.—-]+$/g, '')
@@ -194,14 +202,49 @@ function rememberedCategory(state: FinanceState, name: string, kind: EntryKind, 
   return remembered.size === 1 ? [...remembered][0] : undefined;
 }
 
+function namedEntries<T extends { name: string }>(entries: T[], name: string) {
+  const key = normalizeDescription(name);
+  return entries.filter(entry => normalizeDescription(entry.name) === key);
+}
+
+function savedAfterChange(goal: Goal, fields: LedgerFields) {
+  return (fields.change === 'goal-contribution' ? goal.saved : 0) + fields.amount!;
+}
+
 function reviewDraft(kind: EntryKind, fields: LedgerFields, state: FinanceState, forceQuestion?: { field: Field; prompt: string }): LedgerTurnDraft {
   const currency = state.currency;
   const base = { kind, fields, currency };
   const ask = (field: Field, prompt: string): LedgerTurnDraft => ({ ...base, field, prompt, ready: false });
-  const show = (summary: string, priorBudget?: LedgerTurnDraft['priorBudget']): LedgerTurnDraft => ({
-    ...base, ready: true, prompt: 'Here’s the draft. Review the details before saving.', summary, ...(priorBudget ? { priorBudget } : {}),
+  const show = (summary: string, prior?: Pick<LedgerTurnDraft, 'priorBudget' | 'priorBill' | 'priorGoal'>): LedgerTurnDraft => ({
+    ...base, ready: true, prompt: 'Here’s the draft. Review the details before saving.', summary, ...prior,
   });
   if (forceQuestion) return ask(forceQuestion.field, forceQuestion.prompt);
+  if (fields.change === 'bill-update') {
+    if (!fields.name) return ask('name', 'Which recurring bill should I update?');
+    const matches = namedEntries(state.bills, fields.name);
+    if (matches.length !== 1) return ask('name', matches.length ? 'More than one bill has that name. Choose the bill directly in Recurring bills.' : 'I couldn’t find that recurring bill. What name is it saved under?');
+    const priorBill = matches[0];
+    if (fields.unsupportedSchedule) return ask('schedule', 'Finch tracks monthly recurring bills. Which day of the month is this bill due?');
+    if (fields.amount === undefined && fields.day === undefined) return ask('amount', 'What monthly amount or due day should I use for ' + priorBill.name + '?');
+    const amount = fields.amount ?? priorBill.amount;
+    const day = fields.day ?? priorBill.day;
+    if (amount === priorBill.amount && day === priorBill.day) return ask('conflict', 'That matches the saved amount and due day. What should change?');
+    const changes = [];
+    if (amount !== priorBill.amount) changes.push(money(priorBill.amount, currency) + ' → ' + money(amount, currency) + ' per month');
+    if (day !== priorBill.day) changes.push('due day ' + priorBill.day + ' → ' + day);
+    return show(priorBill.name + ' · ' + changes.join(' · '), { priorBill: { ...priorBill } });
+  }
+  if (fields.change === 'goal-contribution' || fields.change === 'goal-progress') {
+    if (!fields.name) return ask('name', 'Which savings goal should I update?');
+    const matches = namedEntries(state.goals, fields.name);
+    if (matches.length !== 1) return ask('name', matches.length ? 'More than one goal has that name. Choose the goal directly in Savings goals.' : 'I couldn’t find that savings goal. What name is it saved under?');
+    const priorGoal = matches[0];
+    if (fields.amount === undefined) return ask('amount', fields.change === 'goal-contribution' ? 'How much should I add to tracked savings in ' + currency + '?' : 'What is your total saved so far in ' + currency + '?');
+    const saved = savedAfterChange(priorGoal, fields);
+    if (saved === priorGoal.saved) return ask('conflict', 'That matches the amount already saved. What should change?');
+    if (!Number.isSafeInteger(saved) || saved > MAX_MONEY) return ask('amount', 'That would exceed the amount Finch can track. What amount should I use?');
+    return show(priorGoal.name + ' · saved ' + money(priorGoal.saved, currency) + ' → ' + money(saved, currency) + ' · target ' + money(priorGoal.target, currency) + ' · savings tracking only', { priorGoal: { ...priorGoal } });
+  }
   if (kind === 'transaction' && !fields.type) return ask('type', 'Is this an expense, income, refund, or transfer?');
   if (kind === 'budget' && !fields.category) return ask('category', 'Which category should this monthly budget cover?');
   if (kind === 'bill' && fields.unsupportedSchedule) return ask('schedule', 'Finch tracks monthly recurring bills. Does this payment recur every month?');
@@ -214,7 +257,7 @@ function reviewDraft(kind: EntryKind, fields: LedgerFields, state: FinanceState,
     if (saved?.limit === fields.amount) return ask('conflict', title(category) + ' already has that monthly limit. Tell me a different amount to change it.');
     if (saved && !fields.allowBudgetUpdate) return ask('conflict', title(category) + ' already has a monthly limit. Say “update the ' + category + ' budget” to replace it.');
     const detail = saved ? ' · current limit ' + money(saved.limit, currency) : '';
-    return show(title(category) + ' budget · ' + total + ' per month' + detail, saved ? { id: saved.id, limit: saved.limit } : undefined);
+    return show(title(category) + ' budget · ' + total + ' per month' + detail, saved ? { priorBudget: { id: saved.id, limit: saved.limit } } : undefined);
   }
   if (kind === 'transaction') {
     if (!fields.date) return ask('date', 'When did this happen? Use today, yesterday, or a date in YYYY-MM-DD format.');
@@ -231,6 +274,46 @@ function reviewDraft(kind: EntryKind, fields: LedgerFields, state: FinanceState,
   return show(fields.name + ' · ' + total + ' target' + (fields.targetMonth ? ' · by ' + fields.targetMonth : ''));
 }
 
+type ExistingRequest = { change: ExistingChange; name: string; detail: string };
+
+function existingChangeIn(reply: string): ExistingRequest | undefined {
+  const contribution = goalContributionCommand.exec(reply);
+  if (contribution) return { change: 'goal-contribution', name: contribution[2], detail: contribution[1] };
+  const progress = goalProgressCommand.exec(reply);
+  if (progress) return { change: 'goal-progress', name: progress[1] ?? progress[2], detail: progress[3] };
+  const bill = billUpdateCommand.exec(reply);
+  if (bill) return { change: 'bill-update', name: bill[1], detail: bill[2] };
+}
+
+function existingTurn(reply: string, state: FinanceState, explicit?: ExistingRequest, previous?: LedgerTurnDraft) {
+  const fields: LedgerFields = explicit ? { change: explicit.change, name: printableName(explicit.name, 100) } : { ...previous?.fields };
+  const kind = fields.change === 'bill-update' ? 'bill' : 'goal';
+  let content = explicit?.detail ?? reply;
+  const awaiting = explicit ? undefined : previous?.field;
+  let needsDay = false;
+  if (kind === 'bill') {
+    const wantsDay = /\b(?:due(?: date)?|day)\b/i.test(content);
+    const normalized = content.replace(/\b(?:due date|day)\s+to\s+/i, 'due on ').replace(/^to\s+(?=(?:the\s+)?\d{1,2}(?:st|nd|rd|th)\b)/i, 'on ');
+    const schedule = recurringDay(normalized, awaiting === 'day' || awaiting === 'schedule');
+    if (schedule.seen) fields.day = schedule.day;
+    if (unsupportedBillSchedule.test(content)) fields.unsupportedSchedule = true;
+    else if (monthlySchedule.test(content) || schedule.day) fields.unsupportedSchedule = false;
+    content = schedule.withoutDate;
+    needsDay = !fields.unsupportedSchedule && (schedule.seen ? !schedule.day : wantsDay || awaiting === 'day');
+  }
+  const amounts = enteredAmounts(content, state.currency, fields.change === 'goal-progress');
+  if (amounts.found) fields.amount = amounts.amount;
+  if (!explicit && awaiting === 'name') {
+    const name = nameIn(amounts.withoutAmount, kind, true);
+    if (name) fields.name = name;
+  }
+  if (amounts.ambiguous) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'I found more than one amount. Tell me the single amount to use.' });
+  if (amounts.found && amounts.amount === undefined) return reviewDraft(kind, fields, state, { field: 'amount', prompt: 'Enter a valid amount in ' + state.currency + ' for this workspace.' });
+  if (needsDay) return reviewDraft(kind, fields, state, { field: 'day', prompt: 'Which day of the month is the bill due? Enter a day from 1 to 31.' });
+  if (!explicit && previous?.ready && JSON.stringify(fields) === JSON.stringify(previous.fields)) return null;
+  return reviewDraft(kind, fields, state);
+}
+
 /** Draft changes from explicit conversational requests. Applying a draft is a separate step. */
 export function parseLedgerTurn(message: string, state: FinanceState, today: string, pending?: LedgerTurnDraft): LedgerTurnDraft | null {
   if (!validDate(today)) throw new Error('The workspace date is invalid.');
@@ -238,6 +321,8 @@ export function parseLedgerTurn(message: string, state: FinanceState, today: str
   if (!reply || readQuestion.test(reply)) return null;
   const intent = entryKind(reply);
   const previous = pending?.currency === state.currency ? pending : undefined;
+  const existing = existingChangeIn(reply);
+  if (existing || previous?.fields.change && !intent) return existingTurn(reply, state, existing, previous);
   const kind = intent ?? previous?.kind;
   if (!kind) return null;
   const confirmsBudgetEdit = kind === 'budget' && previous?.field === 'conflict' && budgetUpdate.test(reply);
@@ -291,6 +376,20 @@ export function applyLedgerDraft(state: FinanceState, draft: LedgerTurnDraft, cr
     const current = state.budgets.find(entry => entry.category === draft.fields.category);
     if (current?.id !== draft.priorBudget?.id || current?.limit !== draft.priorBudget?.limit) throw new Error('That budget changed. Ask Finch to draft it again before saving.');
   }
+  if (draft.fields.change === 'bill-update') {
+    const prior = draft.priorBill;
+    const [current] = namedEntries(state.bills, draft.fields.name ?? '');
+    if (!prior || !current || current.id !== prior.id || current.name !== prior.name || current.amount !== prior.amount || current.day !== prior.day || current.category !== prior.category || current.active !== prior.active) {
+      throw new Error('That recurring bill changed. Ask Finch to draft it again before saving.');
+    }
+  }
+  if (draft.fields.change === 'goal-contribution' || draft.fields.change === 'goal-progress') {
+    const prior = draft.priorGoal;
+    const [current] = namedEntries(state.goals, draft.fields.name ?? '');
+    if (!prior || !current || current.id !== prior.id || current.name !== prior.name || current.saved !== prior.saved || current.target !== prior.target || current.targetMonth !== prior.targetMonth) {
+      throw new Error('That savings goal changed. Ask Finch to draft it again before saving.');
+    }
+  }
   const rechecked = reviewDraft(draft.kind, draft.fields, state);
   if (!rechecked.ready) throw new Error(rechecked.prompt);
   const { fields } = draft;
@@ -307,10 +406,14 @@ export function applyLedgerDraft(state: FinanceState, draft: LedgerTurnDraft, cr
         : [...state.budgets, { id: createId(), category: fields.category!, limit: fields.amount! }] };
       break;
     case 'bill':
-      updated = { ...state, bills: [...state.bills, { id: createId(), name: fields.name!, amount: fields.amount!, day: fields.day!, category: fields.category ?? 'other', active: true }] };
+      updated = { ...state, bills: draft.priorBill
+        ? state.bills.map(entry => entry.id === draft.priorBill!.id ? { ...entry, amount: fields.amount ?? entry.amount, day: fields.day ?? entry.day } : entry)
+        : [...state.bills, { id: createId(), name: fields.name!, amount: fields.amount!, day: fields.day!, category: fields.category ?? 'other', active: true }] };
       break;
     case 'goal':
-      updated = { ...state, goals: [...state.goals, { id: createId(), name: fields.name!, target: fields.amount!, saved: 0, ...(fields.targetMonth ? { targetMonth: fields.targetMonth } : {}) }] };
+      updated = { ...state, goals: draft.priorGoal
+        ? state.goals.map(entry => entry.id === draft.priorGoal!.id ? { ...entry, saved: savedAfterChange(entry, fields) } : entry)
+        : [...state.goals, { id: createId(), name: fields.name!, target: fields.amount!, saved: 0, ...(fields.targetMonth ? { targetMonth: fields.targetMonth } : {}) }] };
       break;
   }
   return validateState(updated);

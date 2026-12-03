@@ -13,6 +13,7 @@ The backend runs in Next.js Node route handlers. `DATABASE_URL` configures Postg
 | `GET /api/workspace` | `{user, state, version, aiConfigured, storageConfigured}`; anonymous clients receive null personal state. |
 | `PUT /api/workspace` | `{state, version}`; validate and save only the authenticated owner's workspace. |
 | `POST /api/review` | `{mode, month, question, state?, consent?}`; guided or bounded live review. |
+| `POST /api/chat` | `{mode, currency, message, history?, consent: true}`; text-only planning and finance replies, plus optional suggestions for a client-side calculation. |
 
 The compatibility `user.email` field contains the username, not a verified email address. There is no email requirement, external identity provider or password-reset service.
 
@@ -39,6 +40,8 @@ Finch includes the server-computed summary in the first model request. The model
 Each review allows five provider requests, twelve evidence steps including the initial summary, four tool requests per turn and 1,200 output tokens per request. Each provider request gets up to 30 seconds within the 80-second review budget. Live-review quotas are five anonymous attempts per visitor/day, twenty authenticated attempts/account/day and one hundred globally/day. They use fixed UTC-day PostgreSQL buckets. Failed provider attempts may consume quota. These are application controls, not provider-account billing guarantees.
 
 The default model is `google/gemini-3-flash-preview`; `OPENROUTER_MODEL` can select another compatible tool-calling model. Keep the key server-side. Tools cannot save financial changes, move money, cancel subscriptions or send messages.
+
+Ask Finch answers supported calculations and ledger questions locally. For broader questions, `/api/chat` can send up to four earlier user messages, the previous AI reply, the new message and the currency to the provider. Personal requests need a valid session and explicit consent. Workspace records and local calculation replies stay in Finch. The provider can suggest a lookup type or a one-time planning subject. Any detail must come from the user’s current message, and the browser decides whether it can run a supported calculation or show a draft. Changes to workspace records still require the user to approve a draft.
 
 ## Tests
 
