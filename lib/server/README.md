@@ -30,7 +30,7 @@ Auth throttles use fixed 15-minute buckets: 15 attempts per username, 40 per vis
 
 ## Reviews and provider boundaries
 
-Both `OPENROUTER_API_KEY` and configured PostgreSQL are required for live AI. PostgreSQL persists the quota counters. Without either, the endpoint returns explicitly labeled `mode: guided` and calls no model provider. A provider failure returns an error, never a fabricated successful live answer.
+Both `OPENROUTER_API_KEY` and configured PostgreSQL are required for live AI. PostgreSQL persists the quota counters. Without either, the endpoint returns `mode: guided` and calls no model provider. If the provider rejects the request or is unreachable, the endpoint returns the labeled guided review with a short availability note.
 
 Personal mode reads the authenticated owner's saved ledger, ignores any replacement ledger submitted by the browser and requires `consent: true` for a live provider review. Demo mode validates the supplied fictional state. Selected transaction details and computed summaries may be sent to OpenRouter and its chosen provider. Account credentials and identity are not part of the prompts.
 

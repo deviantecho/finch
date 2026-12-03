@@ -2,6 +2,22 @@
 
 The evaluation checks the questions Finch is built to answer. It covers recorded balances and refunds, month comparisons, recurring bills, merchant totals, budget scenarios, and what the agent does when the ledger cannot establish an answer.
 
+## Results on 3 December 2026
+
+The original revision ([cb992dd](https://github.com/deviantecho/finch/commit/cb992dd210271cb7554bdcc9ac6067ebd7531c1f)) forced an extra model request for the first summary. The revised agent ([20d34f8](https://github.com/deviantecho/finch/commit/20d34f870d809dd5f5171b0c4832930e4dbfe50e)) supplies that summary up front and computes exact merchant totals, net bill matches, month changes and budget scenarios in application code.
+
+| Gemini 3 Flash Preview | Original | Revised |
+| --- | ---: | ---: |
+| Tasks passing the rubric across 11 comparable cases | 7/11 | 11/11 |
+| Median review latency across 7 pairs where both answered | 6.73 s | 2.82 s |
+| Mean model requests across those 7 pairs | 2.86 | 1.57 |
+| Mean input tokens across those 7 pairs | 6,757 | 2,339 |
+| Mean model cost across those 7 pairs | $0.00442 | $0.00153 |
+
+The four original failures hit Finch's investigation limit. On the seven matched answers, median latency fell 58% and mean provider charges fell 65%. OpenRouter exhausted its paid credits before the planned 24 cases and repeats finished. The comparison includes every completed pair before the credit interruption and reports infrastructure interruptions separately. This is a small application benchmark on fictional ledgers.
+
+A separate run exercised all 24 scenarios on the free ERNIE 5.5 Flash Preview route. Nine of ten returned answers passed, and the provider rejected the other fourteen reviews with rate limits. The revised merchant tool correctly summed all 55 QuickRide entries in a case that exceeded the receipt sample size. An automated regression also checks exact totals at the 10,000-transaction workspace limit.
+
 ## Reproduce the evaluation
 
 Use Node.js 24 and set `OPENROUTER_API_KEY` in the shell or an ignored `.env.local`. The default model is Gemini 3 Flash Preview. Both versions in a comparison use the same configured model.

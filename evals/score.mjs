@@ -62,7 +62,7 @@ export function summarize(trials) {
     usageTrials: usage.length,
     meanInputTokens: average(usage.map(trial => trial.usage.inputTokens)),
     meanOutputTokens: average(usage.map(trial => trial.usage.outputTokens)),
-    meanCostUsd: average(usage.map(trial => trial.usage.costUsd)),
+    meanCostUsd: average(usage.filter(trial => trial.usage.providerCostMeasured !== false).map(trial => trial.usage.costUsd)),
     totalReportedCostUsd: trials.reduce((sum, trial) => sum + trial.usage.costUsd, 0),
   };
 }
@@ -76,15 +76,16 @@ export function pairedEfficiency(trials) {
     if (baseline && candidate) pairs.push({ baseline, candidate });
   }
   const metered = pairs.filter(pair => pair.baseline.usage.complete && pair.candidate.usage.complete);
+  const priced = metered.filter(pair => pair.baseline.usage.providerCostMeasured !== false && pair.candidate.usage.providerCostMeasured !== false);
   return {
     answeredPairs: pairs.length,
-    meteredPairs: metered.length,
+    tokenPairs: metered.length, meteredPairs: priced.length,
     ...Object.fromEntries(["baseline", "candidate"].map(label => [label, {
       latencyP50Ms: percentile(pairs.map(pair => pair[label].elapsedMs), 0.50),
       latencyP95Ms: percentile(pairs.map(pair => pair[label].elapsedMs), 0.95),
       meanProviderRequests: average(pairs.map(pair => pair[label].requests.length)),
       meanInputTokens: average(metered.map(pair => pair[label].usage.inputTokens)),
-      meanCostUsd: average(metered.map(pair => pair[label].usage.costUsd)),
+      meanCostUsd: average(priced.map(pair => pair[label].usage.costUsd)),
     }])),
   };
 }

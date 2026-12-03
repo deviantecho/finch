@@ -13,6 +13,8 @@ const { values } = parseArgs({ options: {
   repeats: { type: "string", default: "2" },
   concurrency: { type: "string", default: "1" },
   baseline: { type: "string" },
+  "local-port": { type: "string" },
+  model: { type: "string" },
   resume: { type: "string" },
   out: { type: "string" },
   "max-usd": { type: "string", default: "1.25" },
@@ -22,6 +24,12 @@ const repeats = Number(values.repeats);
 const concurrency = Number(values.concurrency);
 const maxUsd = Number(values["max-usd"]);
 const reservationFailure = "openrouter_in_flight_budget";
+const localPort = values["local-port"] === undefined ? null : Number(values["local-port"]);
+if (localPort !== null && (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65535 || !values.model)) {
+  throw new Error("Use an explicit local model ID and a loopback port from 1024 to 65535.");
+}
+const localEndpoint = localPort === null ? null : "http://127.0.0.1:" + localPort + "/v1/chat/completions";
+const backend = localEndpoint ? "llama.cpp" : "openrouter";
 if (!Array.isArray(scenarios) || !Number.isInteger(repeats) || repeats < 1 || repeats > 5
   || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 6 || !(maxUsd > 0 && Number.isFinite(maxUsd))) {
   throw new Error("Choose a valid suite, 1 to 5 repeats, 1 to 6 workers and a positive spend threshold.");
@@ -51,7 +59,7 @@ for (const scenario of scenarios) validateState(states[scenario.fixture]);
 if (!values.live) {
   console.log(scenariosText());
 } else {
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = localEndpoint ? "local-evaluation" : process.env.OPENROUTER_API_KEY;
   if (!key || !values.out) throw new Error("Live mode requires OPENROUTER_API_KEY and an --out file for the results.");
   await benchmark(key);
 }
@@ -65,13 +73,13 @@ async function benchmark(apiKey) {
     const { runFinanceAgent } = await import(pathToFileURL(resolve(directory, "lib/server/agent.ts")).href);
     return { label, runFinanceAgent };
   }));
-  const model = process.env.OPENROUTER_MODEL || "google/gemini-3-flash-preview";
+  const model = values.model || process.env.OPENROUTER_MODEL || "google/gemini-3-flash-preview";
   const output = resolve(values.out);
   const journal = output + ".ndjson";
   writeFileSync(journal, "", { flag: "wx" });
   const WallClock = Date;
   const previous = values.resume ? JSON.parse(readFileSync(resolve(values.resume), "utf8")) : null;
-  if (previous && (previous.model !== model || previous.suite !== values.suite || previous.repeats !== repeats
+  if (previous && (previous.model !== model || (previous.backend ?? "openrouter") !== backend || previous.suite !== values.suite || previous.repeats !== repeats
     || previous.asOfDate !== BENCHMARK_DATE || Object.keys(previous.totals).join() !== apps.map(app => app.label).join())) {
     throw new Error("Resume with the same model, suite, repeats and baseline selection.");
   }
@@ -109,8 +117,9 @@ async function benchmark(apiKey) {
     }
   }
   let reportedSpend = [...records, ...interruptions].reduce((total, trial) => total + trial.usage.costUsd, 0);
+  let previousRequestSlot = 0;
   let stopReason;
-  console.log(scenariosText() + " Model " + model + ".");
+  console.log(scenariosText() + " Model " + model + " via " + backend + ".");
   if (previous) console.log("Resuming with " + records.length + " completed trials.");
   const worker = async () => {
     while (!stopReason && jobs.length) {
@@ -119,12 +128,21 @@ async function benchmark(apiKey) {
         if (stopReason) break;
         const spend = {
           shouldStop: () => Boolean(stopReason),
+          waitForRequestSlot: async () => {
+            if (!model.endsWith(":free")) return;
+            const now = Date.now();
+            previousRequestSlot = Math.max(now, previousRequestSlot + 3200);
+            if (previousRequestSlot > now) await delay(previousRequestSlot - now);
+          },
           onRequest: request => {
             reportedSpend += request.costUsd ?? 0;
             if ([401, 402, 403, 404].includes(request.httpStatus) && request.limitSource !== reservationFailure) {
               stopReason ||= "Provider HTTP " + request.httpStatus + (request.limitSource ? " (" + request.limitSource + ")" : "");
             }
-            if (request.httpStatus === 200 && !Number.isFinite(request.costUsd)) stopReason ||= "Provider returned no cost accounting";
+            if (!localEndpoint && request.httpStatus === 200 && !Number.isFinite(request.costUsd)) stopReason ||= "Provider returned no cost accounting";
+            if (request.httpStatus === 429 && request.limitSource && /per_day|daily/i.test(request.limitSource)) {
+              stopReason ||= "Provider daily request limit reached";
+            }
             if (reportedSpend >= maxUsd) stopReason ||= "Spend threshold reached";
           },
         };
@@ -159,7 +177,7 @@ async function benchmark(apiKey) {
   const paired = baseline ? pairedEfficiency(records) : undefined;
   const completed = records.length === apps.length * scenarios.length * repeats && !stopReason;
   writeFileSync(output, JSON.stringify({
-    began, asOfDate: BENCHMARK_DATE, model, suite: values.suite, repeats, concurrency, completed, stopReason, totals, records,
+    began, asOfDate: BENCHMARK_DATE, model, backend, suite: values.suite, repeats, concurrency, completed, stopReason, totals, records,
     paired, interruptions, totalReportedSpendUsd: reportedSpend,
   }, null, 2) + "\n", { flag: "wx" });
   console.log(JSON.stringify({ completed, stopReason, interruptions: interruptions.length, totalReportedSpendUsd: reportedSpend, totals, paired }, null, 2));
@@ -178,6 +196,7 @@ async function runTrial(app, scenario, repeat, apiKey, model, spend) {
   const requests = [];
   let observedMessages = 0;
   const fetcher = async (url, options) => {
+    await spend.waitForRequestSlot();
     if (spend.shouldStop()) throw new Error("Benchmark halted");
     if (url !== "https://openrouter.ai/api/v1/chat/completions") throw new Error("Unexpected benchmark provider URL");
     const body = JSON.parse(options.body);
@@ -188,11 +207,19 @@ async function runTrial(app, scenario, repeat, apiKey, model, spend) {
     const request = { httpStatus: null, durationMs: null, provider: null, model: null, inputTokens: null, outputTokens: null, costUsd: null };
     requests.push(request);
     try {
-      const response = await fetch(url, { ...options, body: JSON.stringify({ ...body, usage: { include: true } }) });
+      const response = localEndpoint
+        ? await fetch(localEndpoint, {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: options.signal,
+          body: JSON.stringify({
+            model, messages: body.messages, tools: body.tools, tool_choice: body.tool_choice,
+            max_tokens: body.max_tokens, temperature: body.temperature, chat_template_kwargs: { enable_thinking: false },
+          }),
+        })
+        : await fetch(url, { ...options, body: JSON.stringify({ ...body, usage: { include: true } }) });
       request.httpStatus = response.status;
       const result = await response.clone().json().catch(() => null);
       if (response.ok && result) {
-        request.provider = result.provider ?? null;
+        request.provider = localEndpoint ? "llama.cpp (local)" : result.provider ?? null;
         request.model = result.model ?? null;
         request.inputTokens = result.usage?.prompt_tokens ?? null;
         request.outputTokens = result.usage?.completion_tokens ?? null;
@@ -232,7 +259,8 @@ async function runTrial(app, scenario, repeat, apiKey, model, spend) {
   const sum = key => requests.reduce((total, request) => total + (request[key] ?? 0), 0);
   const usage = {
     complete: requests.length > 0 && requests.every(request =>
-      [request.inputTokens, request.outputTokens, request.costUsd].every(Number.isFinite)),
+      [request.inputTokens, request.outputTokens].every(Number.isFinite) && (localEndpoint || Number.isFinite(request.costUsd))),
+    providerCostMeasured: !localEndpoint,
     inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), costUsd: sum("costUsd"),
   };
   return {

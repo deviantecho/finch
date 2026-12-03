@@ -6,6 +6,10 @@ import { HttpError } from "./http";
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 type ModelMessage = { role: string; content?: string | null; tool_calls?: ToolCall[]; tool_call_id?: string; reasoning_details?: unknown };
 
+export class ReviewProviderUnavailable extends HttpError {
+  constructor(message: string) { super(503, message); }
+}
+
 const instructions = [
   "You are Finch, a read-only personal finance assistant. Answer the question in the user's JSON. The selected month's summary is already computed by the server. Use it directly when it suffices; do not call a tool for that summary again.",
   "For merchant totals or receipt evidence, use search_transactions and its totalsForAllMatches. For individual bills and subscription payments, use inspect_recurring_bills. For a comparison between adjacent months, call investigate_changes with the later month to verify the change. That tool also checks for possible duplicates. Use simulate_budget for a requested budget what-if.",
@@ -42,10 +46,10 @@ export async function runFinanceAgent(input: {
         max_tokens: 1200, temperature: 0.2, provider: { require_parameters: true }, reasoning: { effort: "low" },
       }),
       signal: AbortSignal.timeout(Math.min(30_000, remaining)),
-    }).catch(() => { throw new HttpError(503, "The AI provider could not be reached. Your records are unchanged; try again shortly."); });
+    }).catch(() => { throw new ReviewProviderUnavailable("The AI provider could not be reached. Your records are unchanged; try again shortly."); });
     if (!response.ok) {
       // Keep provider details and request identifiers out of client responses.
-      throw new HttpError(503, response.status === 429 ? "The AI provider is busy. Please try again shortly." : "The AI provider could not complete this review. Your records are unchanged.");
+      throw new ReviewProviderUnavailable(response.status === 429 ? "The AI provider is busy. Please try again shortly." : "The AI provider could not complete this review. Your records are unchanged.");
     }
 
     const body = await response.json().catch(() => null) as { choices?: { message?: ModelMessage; finish_reason?: string }[] } | null;

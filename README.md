@@ -8,6 +8,8 @@ Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
 
 The public application runs on Render with Neon PostgreSQL and OpenRouter tool-calling reviews.
 
+In a paired Gemini benchmark, the revised agent passed 11 of 11 comparable tasks, up from 7 of 11. Median latency fell from 6.73 s to 2.82 s across the seven pairs where both versions answered. See the [benchmark scope and reproduction steps](evals/README.md).
+
 **First visit:** the free Render web service sleeps after 15 idle minutes and can take about a minute to wake. Allow it to load before starting a demo. Personal records live in Neon PostgreSQL, outside the web service filesystem. [Render free-service behavior](https://render.com/docs/free#spinning-down-on-idle).
 
 ## Try the product
