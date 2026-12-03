@@ -4,15 +4,43 @@ export interface Budget { id: string; category: string; limit: number }
 export interface Bill { id: string; name: string; amount: number; day: number; category: string; active: boolean }
 export interface Goal { id: string; name: string; target: number; saved: number }
 export interface Audit { id: string; date: string; action: string; detail: string }
-export interface FinanceState { transactions: Transaction[]; budgets: Budget[]; bills: Bill[]; goals: Goal[]; audit: Audit[]; currency: 'INR'; openingBalance: number }
+export interface FinanceState { transactions: Transaction[]; budgets: Budget[]; bills: Bill[]; goals: Goal[]; audit: Audit[]; currency: string; openingBalance: number }
 export const CATEGORIES = ['food', 'shopping', 'transport', 'housing', 'subscriptions', 'health', 'education', 'entertainment', 'other', 'salary', 'freelance'];
 export const CATEGORY_COLORS: Record<string, string> = {
-  food: '#39775f', shopping: '#98634b', transport: '#417b8e', housing: '#668047',
+  food: '#376a9e', shopping: '#98634b', transport: '#417b8e', housing: '#666a9a',
   subscriptions: '#78658d', health: '#9a5570', education: '#526c94', entertainment: '#9b6d35',
-  other: '#63736b', salary: '#357451', freelance: '#53798a',
+  other: '#657587', salary: '#345f96', freelance: '#53798a',
 };
-const MAX_MONEY = 100_000_000_000;
-export const emptyState = (): FinanceState => ({ transactions: [], budgets: [], bills: [], goals: [], audit: [], currency: 'INR', openingBalance: 0 });
+export const MAX_MONEY = 100_000_000_000;
+export const DEFAULT_CURRENCY = 'INR';
+export const CURRENCIES = Intl.supportedValuesOf('currency');
+const currencyCodes = new Set(CURRENCIES);
+const currencyNames = new Intl.DisplayNames('en', { type: 'currency' });
+const currencyFormats = new Map<string, { format: Intl.NumberFormat; digits: number; symbol: string }>();
+export const emptyState = (): FinanceState => ({ transactions: [], budgets: [], bills: [], goals: [], audit: [], currency: DEFAULT_CURRENCY, openingBalance: 0 });
+
+export function isSupportedCurrency(value: unknown): value is string {
+  return typeof value === 'string' && currencyCodes.has(value);
+}
+
+export function currencyName(currency: string) { return currencyNames.of(currency) ?? currency; }
+
+function currencyFormat(currency: string) {
+  const cached = currencyFormats.get(currency);
+  if (cached) return cached;
+  if (!isSupportedCurrency(currency)) throw new Error('Choose a supported workspace currency.');
+  const format = new Intl.NumberFormat(currency === DEFAULT_CURRENCY ? 'en-IN' : 'en-US', {
+    style: 'currency', currency, trailingZeroDisplay: 'stripIfInteger',
+  });
+  const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+  const symbol = format.formatToParts(0).find(part => part.type === 'currency')?.value ?? currency;
+  const options = { format, digits, symbol };
+  currencyFormats.set(currency, options);
+  return options;
+}
+
+export function currencySymbol(currency: string) { return currencyFormat(currency).symbol; }
+export function minorUnitScale(currency: string) { return 10 ** currencyFormat(currency).digits; }
 
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object.`);
@@ -23,7 +51,7 @@ function text(value: unknown, label: string, max = 500): string {
   return value.trim();
 }
 function amount(value: unknown, label: string, allowZero = true): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < (allowZero ? 0 : 1) || value > MAX_MONEY) throw new Error(`${label} must be a valid whole number of paise.`);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < (allowZero ? 0 : 1) || value > MAX_MONEY) throw new Error(`${label} must be a valid amount in the currency’s smallest unit.`);
   return value;
 }
 export function validDate(value: unknown): value is string {
@@ -48,7 +76,7 @@ function uniqueIds<T extends { id: string }>(items: T[], label: string): T[] {
 }
 export function validateState(data: unknown): FinanceState {
   const s = record(data, 'Backup');
-  if (s.currency !== 'INR') throw new Error('This version supports INR only.');
+  if (!isSupportedCurrency(s.currency)) throw new Error('Choose a supported workspace currency.');
   const list = (key: string, maximum: number): unknown[] => {
     if (!Array.isArray(s[key]) || s[key].length > maximum) throw new Error(`${key} must be a list of at most ${maximum} items.`);
     return s[key] as unknown[];
@@ -70,17 +98,56 @@ export function validateState(data: unknown): FinanceState {
   }), 'Bills');
   const goals = uniqueIds(list('goals', 100).map((value): Goal => { const g = record(value, 'Goal'); return { id: text(g.id, 'Goal ID', 100), name: text(g.name, 'Goal name', 100), target: amount(g.target, 'Goal target', false), saved: amount(g.saved, 'Goal saved') }; }), 'Goals');
   const audit = uniqueIds(list('audit', 2000).map((value): Audit => { const a = record(value, 'History'); const date = text(a.date, 'History date', 64); if (!validTimestamp(date)) throw new Error('Invalid history timestamp; use ISO format with a timezone.'); return { id: text(a.id, 'History ID', 100), date, action: text(a.action, 'History action', 100), detail: text(a.detail, 'History detail', 1000) }; }), 'History');
-  return { transactions, budgets, bills, goals, audit, currency: 'INR', openingBalance: amount(s.openingBalance, 'Opening balance') };
+  return { transactions, budgets, bills, goals, audit, currency: s.currency, openingBalance: amount(s.openingBalance, 'Opening balance') };
 }
-export function toMinor(value: string): number {
-  const input = value.trim().replace(/^₹\s*/, '');
-  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(input)) throw new Error('Enter a positive amount with up to two decimal places.');
+
+export function toMinor(value: string, currency = DEFAULT_CURRENCY, allowZero = false): number {
+  const { digits, symbol } = currencyFormat(currency);
+  const trimmed = value.trim();
+  const prefix = [currency, symbol].find(token => trimmed.startsWith(token));
+  const input = prefix ? trimmed.slice(prefix.length).trimStart() : trimmed;
+  const validNumber = /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/;
+  const formatError = digits ? `Enter an amount in ${currency} with up to ${digits} decimal places.` : `Enter a whole amount in ${currency}.`;
+  if (!validNumber.test(input)) throw new Error(formatError);
   const [whole, decimal = ''] = input.replaceAll(',', '').split('.');
-  const result = Number(whole) * 100 + Number(decimal.padEnd(2, '0'));
-  return amount(result, 'Amount', false);
+  if (decimal.length > digits) throw new Error(formatError);
+  const result = Number(whole) * 10 ** digits + Number(decimal.padEnd(digits, '0'));
+  return amount(result, 'Amount', allowZero);
 }
-export function money(paise: number): string {
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 === 0 ? 0 : 2 }).format(paise / 100);
+
+export function decimalAmount(value: number, currency = DEFAULT_CURRENCY): string {
+  const { digits } = currencyFormat(currency);
+  const scale = 10 ** digits;
+  const absolute = Math.abs(value);
+  const fraction = digits ? `.${String(absolute % scale).padStart(digits, '0')}` : '';
+  return `${value < 0 ? '-' : ''}${Math.trunc(absolute / scale)}${fraction}`;
+}
+
+export function money(value: number, currency = DEFAULT_CURRENCY): string {
+  const { format, digits } = currencyFormat(currency);
+  return format.format(value / 10 ** digits);
+}
+
+/** Change the unit used for a single workspace with exact decimal rescaling. */
+export function changeWorkspaceCurrency(state: FinanceState, currency: string): FinanceState {
+  if (currency === state.currency) return state;
+  const from = minorUnitScale(state.currency);
+  const to = minorUnitScale(currency);
+  const multiplier = Math.max(1, to / from);
+  const divisor = Math.max(1, from / to);
+  function rescale(value: number) {
+    if (value % divisor) throw new Error(`${currency} cannot express some of the recorded decimal amounts. Edit those amounts before switching.`);
+    const result = value / divisor * multiplier;
+    if (result > MAX_MONEY) throw new Error(`Some recorded amounts exceed Finch’s limit for ${currency}.`);
+    return result;
+  }
+  return {
+    ...state, currency, openingBalance: rescale(state.openingBalance),
+    transactions: state.transactions.map(entry => ({ ...entry, amount: rescale(entry.amount) })),
+    budgets: state.budgets.map(entry => ({ ...entry, limit: rescale(entry.limit) })),
+    bills: state.bills.map(entry => ({ ...entry, amount: rescale(entry.amount) })),
+    goals: state.goals.map(entry => ({ ...entry, target: rescale(entry.target), saved: rescale(entry.saved) })),
+  };
 }
 type Selection = { search?: string; type?: string; category?: string; month?: string };
 type TestTransaction = (transaction: Transaction) => boolean;
@@ -221,35 +288,37 @@ export function monthlyTrend(state: FinanceState): { month: string; income: numb
 export interface Finding { id: string; title: string; detail: string; severity: 'info' | 'warning' | 'success'; transactionIds: string[] }
 export interface FinanceReview { summary: string; findings: Finding[]; tools: { name: string; detail: string }[] }
 export function reviewFinance(state: FinanceState, month: string): FinanceReview {
+  const displayMoney = (value: number) => money(value, state.currency);
   const current = summary(state, month);
   const tx = filterTransactions(state.transactions, { month });
   const findings: Finding[] = [];
   const previousDate = new Date(`${month}-01T12:00:00Z`); previousDate.setUTCMonth(previousDate.getUTCMonth() - 1);
   const previousMonth = previousDate.toISOString().slice(0, 7);
   const previous = summary(state, previousMonth);
+  const minimumIncrease = state.currency === DEFAULT_CURRENCY ? 50_000 : Math.max(1, Math.ceil(previous.expense / 100));
   const groups = new Map<string, Transaction[]>();
   for (const t of tx) { const key = transactionFingerprint(t); groups.set(key, [...(groups.get(key) || []), t]); }
-  for (const entries of groups.values()) if (entries.length > 1) findings.push({ id: `duplicate-${entries[0].id}`, title: 'Possible duplicate payment', detail: `${entries.length} records share the date, description and ${money(entries[0].amount)} amount for ${entries[0].description}. They may be separate purchases; review before removing anything.`, severity: 'warning', transactionIds: entries.map((t) => t.id) });
+  for (const entries of groups.values()) if (entries.length > 1) findings.push({ id: `duplicate-${entries[0].id}`, title: 'Possible duplicate payment', detail: `${entries.length} records share the date, description and ${displayMoney(entries[0].amount)} amount for ${entries[0].description}. They may be separate purchases; review before removing anything.`, severity: 'warning', transactionIds: entries.map((t) => t.id) });
   for (const budget of state.budgets) {
     const spent = current.categoryTotals[budget.category] || 0;
-    if (spent > budget.limit) findings.push({ id: `budget-${budget.id}`, title: `${budget.category[0].toUpperCase() + budget.category.slice(1)} is over budget`, detail: `${money(spent)} net spending against ${money(budget.limit)} planned, a difference of ${money(spent - budget.limit)}. Refunds are included.`, severity: 'warning', transactionIds: tx.filter((t) => t.category === budget.category && (t.type === 'expense' || t.type === 'refund')).map((t) => t.id) });
+    if (spent > budget.limit) findings.push({ id: `budget-${budget.id}`, title: `${budget.category[0].toUpperCase() + budget.category.slice(1)} is over budget`, detail: `${displayMoney(spent)} net spending against ${displayMoney(budget.limit)} planned, a difference of ${displayMoney(spent - budget.limit)}. Refunds are included.`, severity: 'warning', transactionIds: tx.filter((t) => t.category === budget.category && (t.type === 'expense' || t.type === 'refund')).map((t) => t.id) });
   }
   for (const [cat, spent] of Object.entries(current.categoryTotals)) {
     const before = previous.categoryTotals[cat] || 0;
-    if (before > 0 && spent > before * 1.3 && spent - before >= 50000) findings.push({ id: `change-${cat}`, title: `${cat[0].toUpperCase() + cat.slice(1)} spending increased`, detail: `${money(spent)} in ${month}, compared with ${money(before)} in ${previousMonth} (${Math.round((spent / before - 1) * 100)}% higher). These are totals for each month's recorded data, not a prediction.`, severity: 'info', transactionIds: tx.filter((t) => t.category === cat && t.type !== 'transfer').map((t) => t.id) });
+    if (before > 0 && spent > before * 1.3 && spent - before >= minimumIncrease) findings.push({ id: `change-${cat}`, title: `${cat[0].toUpperCase() + cat.slice(1)} spending increased`, detail: `${displayMoney(spent)} in ${month}, compared with ${displayMoney(before)} in ${previousMonth} (${Math.round((spent / before - 1) * 100)}% higher). These are totals for each month's recorded data, not a prediction.`, severity: 'info', transactionIds: tx.filter((t) => t.category === cat && t.type !== 'transfer').map((t) => t.id) });
   }
   const unknown = tx.filter((t) => t.type === 'expense' && t.category === 'other');
-  if (unknown.length) findings.push({ id: 'clarify-other', title: `${unknown.length} payment${unknown.length === 1 ? '' : 's'} could use a category`, detail: `Review ${unknown.slice(0, 3).map((t) => `${t.description} (${money(t.amount)})`).join(', ')}. A category can improve your budget picture; a merchant name alone does not prove the purpose.`, severity: 'info', transactionIds: unknown.map((t) => t.id) });
+  if (unknown.length) findings.push({ id: 'clarify-other', title: `${unknown.length} payment${unknown.length === 1 ? '' : 's'} could use a category`, detail: `Review ${unknown.slice(0, 3).map((t) => `${t.description} (${displayMoney(t.amount)})`).join(', ')}. A category can improve your budget picture; a merchant name alone does not prove the purpose.`, severity: 'info', transactionIds: unknown.map((t) => t.id) });
   const unpaid = outstandingBills(state, month).filter((b) => b.remaining > 0);
-  if (unpaid.length) findings.push({ id: 'upcoming-bills', title: `${money(current.upcomingTotal)} in unmatched bills`, detail: `${unpaid.map((b) => `${b.name}: ${money(b.remaining)} due ${b.dueDate}`).join('; ')}. No full matching payment was found in this month's records. Confirm actual payment status before acting.`, severity: 'warning', transactionIds: unpaid.flatMap((b) => b.transactionIds) });
+  if (unpaid.length) findings.push({ id: 'upcoming-bills', title: `${displayMoney(current.upcomingTotal)} in unmatched bills`, detail: `${unpaid.map((b) => `${b.name}: ${displayMoney(b.remaining)} due ${b.dueDate}`).join('; ')}. No full matching payment was found in this month's records. Confirm actual payment status before acting.`, severity: 'warning', transactionIds: unpaid.flatMap((b) => b.transactionIds) });
   for (const bill of state.bills.filter((b) => b.active && b.category === 'subscriptions')) {
     const merchant = normalizeDescription(bill.name);
     const match = (t: Transaction) => t.type === 'expense' && t.category === bill.category && !!merchant && ` ${normalizeDescription(t.description)} `.includes(` ${merchant} `);
     const now = tx.filter(match).sort((a, b) => b.date.localeCompare(a.date))[0];
     const prior = filterTransactions(state.transactions, { month: previousMonth }).filter(match).sort((a, b) => b.date.localeCompare(a.date))[0];
-    if (now && prior && now.amount > prior.amount) findings.push({ id: `price-${bill.id}`, title: `${bill.name} payment increased`, detail: `Latest payment was ${money(now.amount)}, compared with ${money(prior.amount)} last month. Check whether your plan, usage or pricing changed.`, severity: 'info', transactionIds: [now.id, prior.id] });
+    if (now && prior && now.amount > prior.amount) findings.push({ id: `price-${bill.id}`, title: `${bill.name} payment increased`, detail: `Latest payment was ${displayMoney(now.amount)}, compared with ${displayMoney(prior.amount)} last month. Check whether your plan, usage or pricing changed.`, severity: 'info', transactionIds: [now.id, prior.id] });
   }
   if (tx.length && !findings.length) findings.push({ id: 'review-clear', title: 'No review flags in these records', detail: 'No flags found in the available records. Budget and bill checks depend on the budgets and recurring bills you configure; unrecorded activity is not covered.', severity: 'success', transactionIds: [] });
-  const description = tx.length ? `${tx.length} transactions reviewed for ${month}. Net spending is ${money(current.expense)}; ${money(current.upcomingTotal)} of confirmed bills remains unmatched. Recorded balance after those bills: ${money(current.availableAfterBills)}. This estimate excludes unrecorded spending and unconfirmed future income.` : `No transactions recorded for ${month}. Add expenses or import a CSV to start your review.`;
-  return { summary: description, findings, tools: [{ name: 'query_transactions', detail: `Read ${tx.length} records for ${month}; transfers excluded from spending.` }, { name: 'calculate_budget', detail: 'Calculated totals using integer paise and subtracted recorded refunds.' }, { name: 'compare_periods', detail: `Compared recorded totals with ${previousMonth}.` }, { name: 'check_bills', detail: `Matched payments against ${state.bills.filter((b) => b.active).length} confirmed recurring bills.` }, { name: 'inspect_duplicates', detail: 'Compared dates, amounts, types and normalized descriptions without deleting records.' }] };
+  const description = tx.length ? `${tx.length} transactions reviewed for ${month}. Net spending is ${displayMoney(current.expense)}; ${displayMoney(current.upcomingTotal)} of confirmed bills remains unmatched. Recorded balance after those bills: ${displayMoney(current.availableAfterBills)}. This estimate excludes unrecorded spending and unconfirmed future income.` : `No transactions recorded for ${month}. Add expenses or import a CSV to start your review.`;
+  return { summary: description, findings, tools: [{ name: 'query_transactions', detail: `Read ${tx.length} records for ${month}; transfers excluded from spending.` }, { name: 'calculate_budget', detail: 'Calculated totals in the currency’s smallest unit and subtracted recorded refunds.' }, { name: 'compare_periods', detail: `Compared recorded totals with ${previousMonth}.` }, { name: 'check_bills', detail: `Matched payments against ${state.bills.filter((b) => b.active).length} confirmed recurring bills.` }, { name: 'inspect_duplicates', detail: 'Compared dates, amounts, types and normalized descriptions without deleting records.' }] };
 }

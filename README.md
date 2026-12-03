@@ -22,12 +22,12 @@ The **Demo** workspace starts with 74 fictional transactions across September–
 4. Try a question such as “What changes if my food budget is ₹6,000?” The agent previews a scenario; it does not save it.
 5. Use **My workspace** to create a Finch account and start a separate, empty personal ledger.
 
-The interface uses a warm-charcoal palette, copper accents, horizontal navigation, a large balance and cash-flow composition, responsive forms and a traceable review workflow.
+The interface uses light blue surfaces, navy accents and a sidebar, a large balance and cash-flow composition, responsive forms and a traceable review workflow.
 
 ## Features
 
 - Transaction create/edit/delete, search and combined month/type/category filters.
-- Integer-paise money calculations with separate income, expense, refund and transfer semantics.
+- Workspace currency selection with integer minor-unit calculations for income, expenses, refunds and transfers.
 - Recurring monthly category budgets, confirmed bill schedules and manually tracked savings goals.
 - CSV preview with explicit rejected rows and duplicate reconciliation; CSV export and validated JSON backup/restore.
 - Account-scoped PostgreSQL persistence with optimistic versions to reject stale writes.
@@ -73,11 +73,11 @@ Tools cannot mutate the ledger, transfer money, cancel bills or contact anyone. 
 
 ### Money and data semantics
 
-Amounts are positive integer paise; transaction type determines direction. Refunds reduce spending. Transfers between the accounts tracked together do not change consolidated income, spending or balance. Opening balance precedes recorded history. The displayed balance includes history through the selected month and is not a live bank balance.
+Each workspace has one currency, selectable in **Settings → Workspace & privacy**. Amounts are stored in the currency’s smallest unit, and transaction type determines direction. Changing the currency of an existing ledger requires confirmation and keeps the recorded face amounts. Refunds reduce spending. Transfers between the accounts tracked together do not change consolidated income, spending or balance. Opening balance precedes recorded history. The displayed balance includes history through the selected month and is not a live bank balance.
 
 Unmatched bills are confirmed schedules without enough matching transaction evidence. They may reflect incomplete records rather than missed payments. Matching uses merchant/category heuristics, allocates a payment once and accounts for refunds. Budgets repeat across months. Goal progress is separate bookkeeping and never moves money.
 
-CSV accepts `YYYY-MM-DD` or `DD/MM/YYYY` dates. Prefer explicit `Type` with positive `Amount`; without Type, negative amounts are expenses and nonnegative amounts are income. Imports use IDs or normalized date/type/amount/merchant fingerprints for duplicate candidates. Identical genuine purchases can be skipped; review the preview and add those manually. Files are bounded at 5 MB/10,000 transactions; the server additionally limits JSON requests to 1.5 MB, so some large personal-workspace imports require a smaller dataset.
+CSV accepts `YYYY-MM-DD` or `DD/MM/YYYY` dates. Finch exports include the currency code. Imports with a `Currency` column must match the open workspace. An untagged external CSV uses the workspace currency. Prefer explicit `Type` with positive `Amount`; without Type, negative amounts are expenses and nonnegative amounts are income. Imports use IDs or normalized date/type/amount/merchant fingerprints for duplicate candidates. Identical genuine purchases can be skipped; review the preview and add those manually. Files are bounded at 5 MB/10,000 transactions; the server additionally limits JSON requests to 1.5 MB, so some large personal-workspace imports require a smaller dataset.
 
 ## Local setup
 
@@ -128,11 +128,11 @@ Live personal reviews require explicit provider-sharing consent. Relevant ledger
 
 ### Import bank alerts from Gmail
 
-The optional importer searches Gmail for bank, card and UPI transaction alerts in the selected month. It recognizes common INR debit, card spend and credit alerts in plain text or HTML. Finch uses merchant names, payment notes and your past categories for the same merchant to suggest a category. You can edit the category in the preview. Alerts with insufficient evidence start in Other. Tests use fictional HDFC-style alerts and fixtures for other bank layouts. A bank may use different templates or omit alerts for some transfers, so compare the imported ledger with your statement.
+The optional importer searches Gmail for bank, card and UPI transaction alerts in the selected month. It recognizes common debit, card spend and credit alerts in plain text or HTML when the alert clearly identifies the workspace currency. Finch uses merchant names, payment notes and your past categories for the same merchant to suggest a category. You can edit the category in the preview. Alerts with insufficient evidence start in Other. Tests use fictional HDFC-style alerts and fixtures for other bank layouts. A bank may use different templates or omit alerts for some transfers, so compare the imported ledger with your statement.
 
 1. For personal testing, create a Personal mode project in Google Cloud, enable Gmail API and create a web OAuth client. Add `http://localhost` and `http://localhost:5173` under Authorized JavaScript origins for local development. [Personal mode](https://support.google.com/cloud/answer/13464323) · [Google OAuth client setup](https://developers.google.com/identity/oauth2/web/guides/get-google-api-clientid)
 2. Set `NEXT_PUBLIC_FINCH_GMAIL_CLIENT_ID` in `.env.local` and restart Finch. This is a client ID, so Next.js makes it available in the browser. The app does not need a Google client secret or your Gmail password.
-3. In Finch, sign in and open **Transactions → Import Gmail**. Pick a month, click **Scan Gmail alerts**, and authorize the scan in Google. Review and import the entries you want to keep.
+3. In Finch, sign in and open **Transactions → Import Gmail** or **Settings → Imports & exports → Import Gmail**. Pick a month, click **Scan Gmail alerts**, and authorize the scan in Google. Review and import the entries you want to keep.
 
 Google authorizes read-only access to the mailbox. Finch fetches up to 100 messages matching transaction terms in the selected month. The browser processes the email text and keeps the Google access token only for the scan. Finch stores confirmed transaction fields and a deduplication ID in your personal ledger. Workspaces containing Gmail imports use guided reviews, which keep email-derived records out of OpenRouter. You can disconnect Finch in your [Google Account connections](https://myaccount.google.com/connections) and delete imported entries in Finch.
 
@@ -168,6 +168,6 @@ The smoke script is read-only by default. Add `--review` to explicitly request o
 
 ## Scope and source
 
-INR, manual and CSV records, on-demand Gmail alerts with a configured client, and monthly schedules are supported. Direct bank and Google Pay sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
+Workspace currency settings, manual and CSV records, on-demand Gmail alerts with a configured client, and monthly schedules are supported. Direct bank and Google Pay sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
 
 The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE).

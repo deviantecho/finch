@@ -1,5 +1,5 @@
 import { parseBankAlert, toGmailAlert, type GmailAlert } from "./bank-alert";
-import { validDate } from "./finance";
+import { DEFAULT_CURRENCY, validDate } from "./finance";
 
 export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 export const GMAIL_SCAN_LIMIT = 100;
@@ -29,7 +29,7 @@ function decodePart(data: string | undefined): string | null {
 }
 
 function plainText(html: string) {
-  const entities: Record<string, string> = { amp: "&", nbsp: " ", rupee: "₹", apos: "'", quot: '"', lt: "<", gt: ">", ndash: "-", mdash: "-" };
+  const entities: Record<string, string> = { amp: "&", nbsp: " ", rupee: "₹", euro: "€", apos: "'", quot: '"', lt: "<", gt: ">", ndash: "-", mdash: "-" };
   // Convert text without constructing a DOM or loading resources referenced in the email.
   return html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<br\b[^>]*>|<\/(?:p|div|tr|li|h[1-6])\s*>/gi, "\n").replace(/<[^>]*>/g, " ")
@@ -65,7 +65,7 @@ function gmailRange(month: string) {
 }
 
 /** Searches Gmail first and fetches only matching messages for local parsing. */
-export async function scanGmailAlerts(token: string, month: string, signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<GmailAlertScan> {
+export async function scanGmailAlerts(token: string, month: string, signal: AbortSignal, fetcher: typeof fetch = fetch, currency = DEFAULT_CURRENCY): Promise<GmailAlertScan> {
   const range = gmailRange(month);
   async function get<T>(path: string, query?: URLSearchParams, allowMissing = false): Promise<T | null> {
     const url = new URL(path, GMAIL_API);
@@ -98,7 +98,7 @@ export async function scanGmailAlerts(token: string, month: string, signal: Abor
       if (sender.length > 160 || !/^[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) return null;
       const body = messageBody(message.payload, "text/plain");
       const html = body ? null : messageBody(message.payload, "text/html");
-      const parsed = parseBankAlert(body ?? (html ? plainText(html) : ""), header(message.payload, "subject"));
+      const parsed = parseBankAlert(body ?? (html ? plainText(html) : ""), header(message.payload, "subject"), currency);
       if (!parsed || parsed.date.slice(0, 7) !== month) return null;
       return toGmailAlert(parsed, sender, id);
     }));

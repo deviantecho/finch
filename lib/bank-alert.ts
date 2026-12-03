@@ -1,4 +1,4 @@
-import { CATEGORIES, normalizeDescription, toMinor, validDate, type Transaction, type TransactionType } from "./finance";
+import { CATEGORIES, DEFAULT_CURRENCY, isSupportedCurrency, normalizeDescription, toMinor, validDate, type Transaction, type TransactionType } from "./finance";
 
 type AlertDirection = "debit" | "credit";
 type ParsedAlert = {
@@ -20,13 +20,14 @@ export type AlertSelection = GmailAlert & {
   possibleDuplicate: boolean;
 };
 
-const moneyPattern = "(?:₹|\\bINR|\\bRs\\.?)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)(?![0-9,]|\\.\\d)";
+const moneyPattern = "(₹|€|\\b(?:Rs\\.?|US\\$|CA\\$|AU\\$|NZ\\$|[A-Z]{3}\\b))\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)(?![0-9,]|\\.\\d)";
 const directionPattern = "(debited|credited|spent)";
 const leadingAmount = new RegExp(moneyPattern + "\\s*(?:(?:has been|was|is|successfully)\\s+)*" + directionPattern + "\\b", "gi");
 const trailingAmount = new RegExp("\\b" + directionPattern + "\\s*(?:(?:with|by|for)\\s+|[:=]\\s*)?" + moneyPattern, "gi");
 const amountField = new RegExp("^\\s*(?:transaction\\s+|debit\\s+|credit\\s+)?amount\\s*[:=]\\s*" + moneyPattern, "gim");
 const BANK_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const emailIdPrefix = "gmail-";
+const ALERT_CURRENCIES: Record<string, string> = { "₹": "INR", RS: "INR", "RS.": "INR", INR: "INR", "€": "EUR", "US$": "USD", "CA$": "CAD", "AU$": "AUD", "NZ$": "NZD" };
 const INCOME_CATEGORIES = new Set(["salary", "freelance"]);
 const GENERIC_DESCRIPTIONS = new Set(["bank payment", "bank credit"]);
 const CATEGORY_TERMS: readonly [string, RegExp][] = [
@@ -51,13 +52,21 @@ function categoryFromAlert(merchant: string, text: string): string | undefined {
   return categories.length === 1 ? categories[0][0] : undefined;
 }
 
-function dateFromAlert(text: string): string | undefined {
+function dateFromAlert(text: string, currency: string): string | undefined {
   const dates = new Set<string>();
   for (const [, value] of text.matchAll(/\b(?:on|txn date|transaction date|date)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[ /-](?:[a-z]{3,9}|\d{1,2}),?[ /-]\d{2}(?:\d{2})?)(?![\d-])/gi)) {
     let date = value;
     if (!/^\d{4}-/.test(value)) {
-      const [day, rawMonth, rawYear] = value.replace(",", "").split(/[ /-]/);
-      const month = /^\d+$/.test(rawMonth) ? Number(rawMonth) : BANK_MONTHS.indexOf(rawMonth.toLowerCase().slice(0, 3)) + 1;
+      const parts = value.replace(",", "").split(/[ /-]/);
+      let [day, rawMonth] = parts;
+      const rawYear = parts[2];
+      const numericMonth = /^\d+$/.test(rawMonth);
+      if (numericMonth && currency !== DEFAULT_CURRENCY) {
+        // A currency code does not identify the alert's date convention.
+        if (Number(day) <= 12 && Number(rawMonth) <= 12 && Number(day) !== Number(rawMonth)) return;
+        if (Number(rawMonth) > 12) [day, rawMonth] = [rawMonth, day];
+      }
+      const month = numericMonth ? Number(rawMonth) : BANK_MONTHS.indexOf(rawMonth.toLowerCase().slice(0, 3)) + 1;
       const year = rawYear.length === 2 ? "20" + rawYear : rawYear;
       date = [year, String(month).padStart(2, "0"), day.padStart(2, "0")].join("-");
     }
@@ -67,27 +76,34 @@ function dateFromAlert(text: string): string | undefined {
   return dates.size === 1 ? [...dates][0] : undefined;
 }
 
-/** Parse a completed, single INR movement only. Missing or ambiguous evidence is skipped. */
-export function parseBankAlert(body: string, subject = ""): ParsedAlert | null {
+function alertCurrency(marker: string) {
+  const code = marker.toUpperCase();
+  return ALERT_CURRENCIES[code] ?? (isSupportedCurrency(code) ? code : undefined);
+}
+
+/** Parse one completed movement whose currency agrees with the workspace. */
+export function parseBankAlert(body: string, subject = "", currency = DEFAULT_CURRENCY): ParsedAlert | null {
   if (body.length > 50_000) return null;
   const text = body.normalize("NFKC").replace(/\r\n?/g, "\n").split(/\n\s*(?:never share|do not share|if (?:you (?:did|have) not|this (?:was|is) not)|please (?:do not reply|contact)|this is an automated)\b/i, 1)[0];
   const nonPayment = /\b(?:one[- ]time (?:password|code)|(?:otp|verification code)(?:\s+(?:is|for)|\s*[:=])|(?:transaction|payment|transfer|debit|mandate|status)(?:\s+(?:was|has been|is|status))*(?:\s*[:=-]\s*|\s+)(?:failed|declined|pending|scheduled|initiated|unsuccessful|in progress)|will be (?:debited|credited)|was not (?:debited|credited))\b/i;
   if (nonPayment.test(text) || nonPayment.test(subject) || /^\s*(?:fwd?|re|otp)\s*[: ]/i.test(subject)) return null;
-  const date = dateFromAlert(text);
+  const date = dateFromAlert(text, currency);
   if (!date) return null;
 
   const amounts = [
-    ...[...text.matchAll(leadingAmount)].map(([, amount, movement]) => ({ amount, movement })),
-    ...[...text.matchAll(trailingAmount)].map(([, movement, amount]) => ({ amount, movement })),
-  ];
+    ...[...text.matchAll(leadingAmount)].map(([, marker, amount, movement]) => ({ amount, movement, currency: alertCurrency(marker) })),
+    ...[...text.matchAll(trailingAmount)].map(([, movement, marker, amount]) => ({ amount, movement, currency: alertCurrency(marker) })),
+  ].filter(entry => entry.currency);
   if (!amounts.length) {
     const types = [...text.matchAll(/^\s*(?:transaction type|entry type|direction)\s*[:=]\s*(debit|credit)\b/gim)];
-    const fields = [...text.matchAll(amountField)];
-    if (types.length === 1 && fields.length === 1) amounts.push({ amount: fields[0][1], movement: types[0][1].toLowerCase() + "ed" });
+    const fields = [...text.matchAll(amountField)].filter(([, marker]) => alertCurrency(marker));
+    if (types.length === 1 && fields.length === 1) {
+      amounts.push({ amount: fields[0][2], movement: types[0][1].toLowerCase() + "ed", currency: alertCurrency(fields[0][1]) });
+    }
   }
-  if (amounts.length !== 1) return null;
+  if (amounts.length !== 1 || amounts[0].currency !== currency) return null;
   let amount: number;
-  try { amount = toMinor(amounts[0].amount); } catch { return null; }
+  try { amount = toMinor(amounts[0].amount, currency); } catch { return null; }
   const direction = amounts[0].movement.toLowerCase() === "credited" ? "credit" : "debit";
   const target = (/(?:^|\n)\s*(?:(?:merchant|payee|beneficiary)(?: name)?|payee (?:vpa|upi id))\s*[:=]\s*([^\n]{1,90})/i.exec(text)?.[1]
     ?? /\bat\s+([\p{L}][^\n]{1,70}?)(?=\s+on\s+\d|[.;]|\n|$)/iu.exec(text)?.[1])?.trim();

@@ -1,4 +1,4 @@
-import { CATEGORIES, toMinor, transactionFingerprint, validDate, validTimestamp, type Transaction, type TransactionType } from './finance';
+import { CATEGORIES, DEFAULT_CURRENCY, decimalAmount, toMinor, transactionFingerprint, validDate, validTimestamp, type Transaction, type TransactionType } from './finance';
 
 function csvRows(text: string): string[][] {
   const source = text.replace(/^\uFEFF/, '');
@@ -23,13 +23,15 @@ function csvRows(text: string): string[][] {
   row.push(field); if (row.some((x) => x.trim())) rows.push(row);
   return rows;
 }
-export function parseCSV(text: string): { transactions: Transaction[]; errors: string[] } {
+export function parseCSV(text: string, currency = DEFAULT_CURRENCY): { transactions: Transaction[]; errors: string[] } {
   let rows: string[][];
   try { rows = csvRows(text); } catch (error) { return { transactions: [], errors: [(error as Error).message] }; }
   if (rows.length < 2) return { transactions: [], errors: ['Add a header and at least one transaction row.'] };
   if (rows.length > 10001) return { transactions: [], errors: ['Import at most 10,000 transactions at a time.'] };
   const headers = rows[0].map((v) => v.trim().toLowerCase().replaceAll(/[^a-z]/g, ''));
-  const isFinchExport = headers.join(',') === 'date,type,category,amount,description,createdat,id';
+  const headerKey = headers.join(',');
+  const legacyFinchExport = headerKey === 'date,type,category,amount,description,createdat,id';
+  const isFinchExport = legacyFinchExport || headerKey === 'date,type,category,amount,description,createdat,id,currency';
   // Reverse exactly the escaping produced by Finch, while preserving literals
   // in ordinary bank CSVs. Escape a leading apostrophe on export as well.
   const unescapeFinch = (value: string) => isFinchExport && /^'[\x27=+\-@\t\r\n]/.test(value) ? value.slice(1) : value;
@@ -38,12 +40,15 @@ export function parseCSV(text: string): { transactions: Transaction[]; errors: s
   const dateIndex = column('date', 'transactiondate');
   const amountIndex = column('amount');
   const descriptionIndex = column('description', 'merchant', 'payee', 'narration');
+  const currencyIndex = column('currency', 'currencycode');
   if ([dateIndex, amountIndex, descriptionIndex].some((i) => i < 0)) return { transactions: [], errors: ['Required columns: Date, Amount, Description. Add Type (income/expense/transfer/refund) for positive amounts; otherwise signed amounts are used.'] };
   const typeIndex = column('type'); const categoryIndex = column('category'); const idIndex = column('id'); const createdIndex = column('createdat');
   const transactions: Transaction[] = []; const errors: string[] = [];
   rows.slice(1).forEach((row, i) => {
     try {
       if (row.length !== headers.length) throw new Error('Column count does not match the header.');
+      const rowCurrency = currencyIndex >= 0 ? row[currencyIndex].trim().toUpperCase() : legacyFinchExport ? DEFAULT_CURRENCY : currency;
+      if (rowCurrency !== currency) throw new Error(`Expected ${currency} in the Currency column. ${rowCurrency ? `Found ${rowCurrency}.` : 'Enter the workspace currency code.'}`);
       let date = row[dateIndex].trim();
       if (/^\d{2}\/\d{2}\/\d{4}$/.test(date)) { const [day, month, year] = date.split('/'); date = `${year}-${month}-${day}`; }
       if (!validDate(date)) throw new Error('Date must be YYYY-MM-DD or DD/MM/YYYY.');
@@ -51,7 +56,7 @@ export function parseCSV(text: string): { transactions: Transaction[]; errors: s
       const type = typeIndex >= 0 ? row[typeIndex].trim().toLowerCase() : raw.startsWith('-') ? 'expense' : 'income';
       if (!['income', 'expense', 'transfer', 'refund'].includes(type)) throw new Error('Type must be income, expense, transfer, or refund.');
       if (typeIndex >= 0 && raw.startsWith('-')) throw new Error('When Type is supplied, Amount must be positive.');
-      const amount = toMinor(raw.replace(/^[+-]/, ''));
+      const amount = toMinor(raw.replace(/^[+-]/, ''), currency);
       const description = unescapeFinch(row[descriptionIndex]).trim();
       if (!description || description.length > 500) throw new Error('Description must be 1–500 characters.');
       const category = categoryIndex >= 0 && row[categoryIndex].trim() ? row[categoryIndex].trim().toLowerCase() : 'other';
@@ -76,7 +81,7 @@ export function mergeImported(existing: Transaction[], incoming: Transaction[]) 
   }
   return { transactions, duplicates };
 }
-const EXPORT_FIELDS = ['Date', 'Type', 'Category', 'Amount', 'Description', 'Created At', 'ID'];
+const EXPORT_FIELDS = ['Date', 'Type', 'Category', 'Amount', 'Description', 'Created At', 'ID', 'Currency'];
 const PREFIX_TRIGGERS = new Set(["'", '=', '+', '-', '@', '\t', '\r', '\n']);
 
 /** Apostrophe is itself escaped, letting the importer remove one prefix safely. */
@@ -87,18 +92,12 @@ function encodeCSVCell(value: string): string {
   return encoded + '"';
 }
 
-function paiseAsRupees(value: number): string {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error('CSV amounts must be positive integer paise.');
-  const paise = value % 100;
-  const rupees = Math.trunc(value / 100);
-  return `${rupees}.${paise < 10 ? '0' : ''}${paise}`;
-}
-
-export function exportCSV(transactions: Transaction[]): string {
+export function exportCSV(transactions: Transaction[], currency = DEFAULT_CURRENCY): string {
   const lines: string[] = [];
   lines.push(EXPORT_FIELDS.map(encodeCSVCell).join(','));
   for (const entry of transactions) {
-    const fields = [entry.date, entry.type, entry.category, paiseAsRupees(entry.amount), entry.description, entry.createdAt, entry.id];
+    if (!Number.isSafeInteger(entry.amount) || entry.amount <= 0) throw new Error('CSV amounts must be positive integers in the currency’s smallest unit.');
+    const fields = [entry.date, entry.type, entry.category, decimalAmount(entry.amount, currency), entry.description, entry.createdAt, entry.id, currency];
     const cells: string[] = [];
     for (const field of fields) cells.push(encodeCSVCell(field));
     lines.push(cells.join(','));

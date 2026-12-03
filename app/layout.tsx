@@ -12,10 +12,10 @@ const manrope = localFont({
 export const metadata: Metadata = {
   title: "Finch — Personal finance workspace",
   description: "Your personal finance workspace. Track expenses, plan budgets, stay ahead of bills, and investigate your spending with an AI money review.",
-  icons: { icon: "/favicon.svg?v=2", apple: "/favicon.svg?v=2" },
+  icons: { icon: "/favicon.svg?v=3", apple: "/favicon.svg?v=3" },
 };
 
-export const viewport: Viewport = { themeColor: "#eff4ef", colorScheme: "light" };
+export const viewport: Viewport = { themeColor: "#edf3fa", colorScheme: "light" };
 
 export default function RootLayout({
   children,

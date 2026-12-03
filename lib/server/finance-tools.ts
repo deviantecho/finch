@@ -1,4 +1,4 @@
-import { money, outstandingBills, reviewFinance, summary, validDate, type FinanceState } from "@/lib/finance";
+import { DEFAULT_CURRENCY, MAX_MONEY, minorUnitScale, money, outstandingBills, reviewFinance, summary, validDate, type FinanceState } from "@/lib/finance";
 import { budgetAsOfDate, buildBudgetGuidance } from "./budget-guidance";
 
 export type AgentStep = { name: string; detail: string };
@@ -58,31 +58,34 @@ export const financeTools = [
         properties: {
           month: monthParameter,
           category: { type: "string", description: "Existing category key" },
-          newLimitPaise: { type: "integer", minimum: 0, maximum: 100_000_000, description: "New limit in whole paise (100 paise = ₹1)" },
+          newLimitMinor: { type: "integer", minimum: 0, maximum: MAX_MONEY, description: "Proposed limit in whole minor units of the workspace currency. See minorUnitsPerUnit in the summary." },
         },
-        required: ["month", "category", "newLimitPaise"], additionalProperties: false,
+        required: ["month", "category", "newLimitMinor"], additionalProperties: false,
       },
     },
   },
 ];
 
 export function financialSummary(state: FinanceState, month: string, asOfDate: string) {
+  const displayMoney = (value: number) => money(value, state.currency);
   const calculated = summary(state, month);
   const guide = buildBudgetGuidance(state, month, asOfDate);
   return {
     calculated,
     data: {
       month,
+      currency: state.currency,
+      minorUnitsPerUnit: minorUnitScale(state.currency),
       recordCount: guide.observedRecordCount + guide.futureDatedRecordCount,
-      income: money(calculated.income),
-      netSpending: money(calculated.expense),
-      refunds: money(calculated.refunds),
-      recordedClosingBalance: money(calculated.balance),
-      categoryNetSpending: Object.fromEntries(Object.entries(calculated.categoryTotals).map(([category, amount]) => [category, money(amount)])),
-      budgetTotal: state.budgets.length ? money(calculated.budgetTotal) : null,
-      remainingBudget: state.budgets.length ? money(calculated.remainingBudget) : null,
-      unmatchedBillsTotal: money(calculated.upcomingTotal),
-      recordedBalanceAfterUnmatchedBills: money(calculated.availableAfterBills),
+      income: displayMoney(calculated.income),
+      netSpending: displayMoney(calculated.expense),
+      refunds: displayMoney(calculated.refunds),
+      recordedClosingBalance: displayMoney(calculated.balance),
+      categoryNetSpending: Object.fromEntries(Object.entries(calculated.categoryTotals).map(([category, amount]) => [category, displayMoney(amount)])),
+      budgetTotal: state.budgets.length ? displayMoney(calculated.budgetTotal) : null,
+      remainingBudget: state.budgets.length ? displayMoney(calculated.remainingBudget) : null,
+      unmatchedBillsTotal: displayMoney(calculated.upcomingTotal),
+      recordedBalanceAfterUnmatchedBills: displayMoney(calculated.availableAfterBills),
       budgetGuidance: {
         asOfDate,
         referenceStatus: guide.referenceStatus,
@@ -105,7 +108,7 @@ export function financialSummary(state: FinanceState, month: string, asOfDate: s
         })),
       },
     },
-    step: { name: "Calculated your money picture", detail: "Checked " + month + " totals and budget guides using integer-paise arithmetic; transfers excluded." },
+    step: { name: "Calculated your money picture", detail: "Checked " + month + " totals and budget guides using whole minor units; transfers excluded." },
   };
 }
 
@@ -116,6 +119,7 @@ function filterText(value: unknown, field: string) {
 }
 
 function searchTransactions(args: ToolArgs, state: FinanceState, month: string) {
+  const displayMoney = (value: number) => money(value, state.currency);
   const category = filterText(args.category, "category");
   const type = filterText(args.type, "type");
   const search = filterText(args.search, "merchant");
@@ -135,14 +139,14 @@ function searchTransactions(args: ToolArgs, state: FinanceState, month: string) 
     && (!search || t.description.toLowerCase().includes(search)));
   const totals = summary({ ...state, transactions: matches, bills: [], budgets: [] }, month);
   const transactions = matches.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit).map(t => ({
-    id: t.id, date: t.date, merchant: t.description.slice(0, 160), category: t.category, type: t.type, amount: money(t.amount),
+    id: t.id, date: t.date, merchant: t.description.slice(0, 160), category: t.category, type: t.type, amount: displayMoney(t.amount),
   }));
   return {
     data: {
       month, startDate, endDate, totalMatches: matches.length,
       totalsForAllMatches: {
-        income: money(totals.income), expensesBeforeRefunds: money(totals.expense + totals.refunds),
-        refunds: money(totals.refunds), netSpending: money(totals.expense),
+        income: displayMoney(totals.income), expensesBeforeRefunds: displayMoney(totals.expense + totals.refunds),
+        refunds: displayMoney(totals.refunds), netSpending: displayMoney(totals.expense),
       },
       sampleTruncated: transactions.length < matches.length, transactions,
     },
@@ -151,6 +155,7 @@ function searchTransactions(args: ToolArgs, state: FinanceState, month: string) 
 }
 
 function inspectBills(args: ToolArgs, state: FinanceState, month: string) {
+  const displayMoney = (value: number) => money(value, state.currency);
   const name = filterText(args.name, "bill name");
   const schedules = outstandingBills(state, month).filter(bill => bill.name.toLowerCase().includes(name));
   const billNames = new Map(schedules.map(bill => ["price-" + bill.id, bill.name]));
@@ -160,19 +165,19 @@ function inspectBills(args: ToolArgs, state: FinanceState, month: string) {
     const current = transactions.get(finding.transactionIds[0]);
     const previous = transactions.get(finding.transactionIds[1]);
     return bill && current && previous ? [{
-      bill, currentDate: current.date, currentPayment: money(current.amount),
-      previousDate: previous.date, previousPayment: money(previous.amount),
-      paymentIncrease: money(current.amount - previous.amount),
+      bill, currentDate: current.date, currentPayment: displayMoney(current.amount),
+      previousDate: previous.date, previousPayment: displayMoney(previous.amount),
+      paymentIncrease: displayMoney(current.amount - previous.amount),
     }] : [];
   });
   return {
     data: {
       month, confirmedScheduleCount: schedules.length,
       confirmedSchedules: schedules.sort((a, b) => a.dueDate.localeCompare(b.dueDate)).slice(0, 24).map(bill => ({
-        name: bill.name, category: bill.category, dueDate: bill.dueDate, scheduled: money(bill.amount),
-        netMatchedPayment: money(bill.paid), unmatchedAmount: money(bill.remaining), matchingRecordCount: bill.transactionIds.length,
+        name: bill.name, category: bill.category, dueDate: bill.dueDate, scheduled: displayMoney(bill.amount),
+        netMatchedPayment: displayMoney(bill.paid), unmatchedAmount: displayMoney(bill.remaining), matchingRecordCount: bill.transactionIds.length,
       })),
-      unmatchedTotal: money(schedules.reduce((total, bill) => total + bill.remaining, 0)),
+      unmatchedTotal: displayMoney(schedules.reduce((total, bill) => total + bill.remaining, 0)),
       paymentChangeCount: paymentChanges.length, paymentChanges: paymentChanges.slice(0, 12),
     },
     step: { name: "Checked bills and recurring patterns", detail: "Reviewed " + schedules.length + " active schedules and their matching payment evidence." },
@@ -180,6 +185,7 @@ function inspectBills(args: ToolArgs, state: FinanceState, month: string) {
 }
 
 function investigateChanges(state: FinanceState, month: string) {
+  const displayMoney = (value: number) => money(value, state.currency);
   const previousDate = new Date(month + "-01T12:00:00Z");
   previousDate.setUTCMonth(previousDate.getUTCMonth() - 1);
   const previous = previousDate.toISOString().slice(0, 7);
@@ -196,9 +202,9 @@ function investigateChanges(state: FinanceState, month: string) {
     data: {
       month, comparedWith: previous,
       changes: changes.map(({ category, previousNet, currentNet, delta }) => ({
-        category, previousNet: money(previousNet), currentNet: money(currentNet), delta: money(delta),
+        category, previousNet: displayMoney(previousNet), currentNet: displayMoney(currentNet), delta: displayMoney(delta),
       })),
-      totalNetSpending: { previous: money(before.expense), current: money(current.expense), delta: money(current.expense - before.expense) },
+      totalNetSpending: { previous: displayMoney(before.expense), current: displayMoney(current.expense), delta: displayMoney(current.expense - before.expense) },
       possibleDuplicateGroups: duplicates.length,
       duplicateRule: "Same date, normalized description, type and amount. Exact matches may be separate purchases.",
       duplicateExamples: duplicates.slice(0, 5).map(finding => ({ detail: finding.detail, transactionIds: finding.transactionIds.slice(0, 4) })),
@@ -208,23 +214,25 @@ function investigateChanges(state: FinanceState, month: string) {
 }
 
 function simulateBudget(args: ToolArgs, state: FinanceState, month: string) {
-  const { category, newLimitPaise } = args;
-  if (typeof category !== "string" || typeof newLimitPaise !== "number" || !Number.isSafeInteger(newLimitPaise) || newLimitPaise < 0 || newLimitPaise > 100_000_000) {
+  const displayMoney = (value: number) => money(value, state.currency);
+  const { category } = args;
+  const newLimitMinor = args.newLimitMinor ?? (state.currency === DEFAULT_CURRENCY ? args.newLimitPaise : undefined);
+  if (typeof category !== "string" || typeof newLimitMinor !== "number" || !Number.isSafeInteger(newLimitMinor) || newLimitMinor < 0 || newLimitMinor > MAX_MONEY) {
     throw new Error("Invalid budget scenario");
   }
   const budget = state.budgets.find(item => item.category === category);
   if (!budget) throw new Error("Choose an existing budget category");
-  const updated = { ...state, budgets: state.budgets.map(item => item.id === budget.id ? { ...item, limit: newLimitPaise } : item) };
+  const updated = { ...state, budgets: state.budgets.map(item => item.id === budget.id ? { ...item, limit: newLimitMinor } : item) };
   const projected = summary(updated, month);
   const net = projected.categoryTotals[category] ?? 0;
   return {
     data: {
-      saved: false, month, category, oldLimit: money(budget.limit), proposedLimit: money(newLimitPaise),
-      categoryNetSpending: money(net), categoryOverBy: money(Math.max(0, net - newLimitPaise)),
-      categoryHeadroom: money(Math.max(0, newLimitPaise - net)),
-      revisedTotalBudget: money(projected.budgetTotal), remainingBudget: money(projected.remainingBudget),
+      saved: false, month, category, oldLimit: displayMoney(budget.limit), proposedLimit: displayMoney(newLimitMinor),
+      categoryNetSpending: displayMoney(net), categoryOverBy: displayMoney(Math.max(0, net - newLimitMinor)),
+      categoryHeadroom: displayMoney(Math.max(0, newLimitMinor - net)),
+      revisedTotalBudget: displayMoney(projected.budgetTotal), remainingBudget: displayMoney(projected.remainingBudget),
     },
-    step: { name: "Tested a budget scenario", detail: category + " limit of " + money(newLimitPaise) + " previewed." },
+    step: { name: "Tested a budget scenario", detail: category + " limit of " + displayMoney(newLimitMinor) + " previewed." },
   };
 }
 

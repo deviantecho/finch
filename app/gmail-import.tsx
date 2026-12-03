@@ -21,9 +21,10 @@ type GoogleWindow = Window & {
 };
 const alertDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-export function GmailImport({ clientId, initialMonth, transactions, saving, onClose, onImport }: {
+export function GmailImport({ clientId, initialMonth, currency, transactions, saving, onClose, onImport }: {
   clientId: string;
   initialMonth: string;
+  currency: string;
   transactions: Transaction[];
   saving: boolean;
   onClose: () => void;
@@ -73,7 +74,7 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onCl
           }
           setProgress('scan');
           try {
-            const found = await scanGmailAlerts(response.access_token, month, operation.signal);
+            const found = await scanGmailAlerts(response.access_token, month, operation.signal, fetch, currency);
             if (!active()) return;
             setResult(found);
             setRows(stageGmailAlerts(found.alerts, transactions));
@@ -134,7 +135,7 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onCl
             <Search size={15} aria-hidden="true" />{scanLabel}
           </button>
         </div>
-        <p className="gmail-privacy"><LockKeyhole size={14} aria-hidden="true" /> Read-only access. Emails are checked in your browser.</p>
+        <p className="gmail-privacy"><LockKeyhole size={14} aria-hidden="true" /> Read-only access. Finch checks for {currency} alerts in your browser.</p>
         {progress && <p className="sr-only" role="status">{scanLabel}</p>}
         {error && <p role="alert" className="error-banner">{error}</p>}
       </div>
@@ -163,7 +164,7 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onCl
                     <p className="gmail-alert-meta"><time dateTime={row.date}>{alertDate.format(new Date(row.date))}</time> · {row.sender}</p>
                     {row.possibleDuplicate && <p className="gmail-match-note">Possible match in your ledger</p>}
                   </div>
-                  <p className="gmail-alert-amount">{money(row.amount)}</p>
+                  <p className="gmail-alert-amount">{money(row.amount, currency)}</p>
                   <div className="gmail-alert-fields">
                     <label className="gmail-alert-field">
                       <span>Type</span>

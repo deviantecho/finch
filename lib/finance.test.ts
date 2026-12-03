@@ -19,6 +19,59 @@ test('money is converted to integer paise without floating point addition', () =
   assert.equal(finance.toMinor('1,234,567.89'), 123456789);
   for (const value of ['0', '-1', '1.001', 'NaN', '1e3', '1,2', '1.2.3', '9999999999999999999']) assert.throws(() => finance.toMinor(value));
 });
+test('workspace amounts use the correct precision for dollars, yen and dinars', () => {
+  assert.equal(finance.toMinor('$123.45', 'USD'), 12345);
+  assert.equal(finance.toMinor('12,345', 'JPY'), 12345);
+  assert.equal(finance.toMinor('KWD 12.345', 'KWD'), 12345);
+  assert.equal(finance.toMinor('0', 'JPY', true), 0);
+  assert.throws(() => finance.toMinor('12.01', 'JPY'), /whole amount/);
+  assert.throws(() => finance.toMinor('₹123.45', 'USD'), /USD/);
+  assert.throws(() => finance.toMinor('12.3456', 'KWD'), /three|3 decimal/);
+  assert.equal(finance.decimalAmount(12345, 'USD'), '123.45');
+  assert.equal(finance.decimalAmount(12345, 'JPY'), '12345');
+  assert.equal(finance.decimalAmount(12345, 'KWD'), '12.345');
+  assert.equal(finance.money(12345, 'USD'), '$123.45');
+  assert.equal(finance.money(12345, 'JPY'), '¥12,345');
+  assert.match(finance.money(12345, 'KWD'), /^KWD\s12\.345$/);
+});
+
+test('switching currency preserves recorded numbers and rejects any loss of precision', () => {
+  const original = {
+    ...finance.emptyState(),
+    openingBalance: 10050,
+    transactions: [tx({ amount: 1250 })],
+    budgets: [{ id: 'food-budget', category: 'food', limit: 5000 }],
+    bills: [{ id: 'bill', name: 'Internet', category: 'housing', amount: 15075, day: 1, active: true }],
+    goals: [{ id: 'goal', name: 'Emergency fund', target: 100000, saved: 1000 }],
+  };
+  const changed = finance.changeWorkspaceCurrency(original, 'KWD');
+  assert.equal(changed.currency, 'KWD');
+  assert.equal(changed.openingBalance, 100500);
+  assert.equal(changed.transactions[0].amount, 12500);
+  assert.equal(changed.budgets[0].limit, 50000);
+  assert.equal(changed.bills[0].amount, 150750);
+  assert.deepEqual([changed.goals[0].target, changed.goals[0].saved], [1000000, 10000]);
+  assert.deepEqual(finance.validateState(changed), changed);
+  assert.deepEqual(finance.changeWorkspaceCurrency(changed, 'INR'), original);
+  assert.throws(() => finance.changeWorkspaceCurrency(original, 'JPY'), /cannot express/);
+  assert.equal(finance.changeWorkspaceCurrency({ ...finance.emptyState(), openingBalance: 4500 }, 'JPY').openingBalance, 45);
+  assert.equal(original.transactions[0].amount, 1250);
+  assert.equal(original.currency, 'INR');
+});
+
+test('guided review displays amounts from the active workspace', () => {
+  const state = {
+    ...finance.emptyState(),
+    currency: 'USD',
+    transactions: [tx({ id: 'before', date: '2026-10-10', amount: 2000 }), tx({ amount: 3000 })],
+    budgets: [{ id: 'food-budget', category: 'food', limit: 2500 }],
+  };
+  const result = finance.reviewFinance(state, '2026-11');
+  assert.match(result.summary, /Net spending is \$30/);
+  assert.match(result.findings.find(finding => finding.id === 'budget-food-budget')?.detail ?? '', /difference of \$5/);
+  assert.match(result.findings.find(finding => finding.id === 'change-food')?.detail ?? '', /compared with \$20/);
+});
+
 test('refunds reduce expense and transfers never count as spending or income', () => {
   const state = finance.emptyState();
   state.openingBalance = 10000;
@@ -56,7 +109,7 @@ test('backup validation rejects malformed money, invalid dates and duplicate IDs
   assert.deepEqual(finance.validateState(state), state);
   for (const patch of [{ amount: 1.25 }, { amount: -1 }, { date: '2026-02-30' }, { category: 'made-up' }]) assert.throws(() => finance.validateState({ ...state, transactions: [tx(patch)] }));
   assert.throws(() => finance.validateState({ ...state, transactions: [tx(), tx()] }));
-  assert.throws(() => finance.validateState({ ...state, currency: 'USD' }));
+  assert.throws(() => finance.validateState({ ...state, currency: 'ZZZ' }));
   assert.throws(() => finance.validateState({ ...state, bills: [{ id: 'b', name: 'Bill', amount: 100, day: 0, category: 'other', active: true }] }));
 });
 test('CSV round trip preserves quoted descriptions, refunds and integer money', () => {
@@ -145,6 +198,24 @@ test('Finch CSV escapes literal apostrophes and formula-like IDs without changin
   }
   const external = csv.parseCSV("Date,Type,Amount,Description\n2026-11-10,expense,42,'=a literal merchant");
   assert.equal(external.transactions[0].description, "'=a literal merchant");
+});
+
+test('CSV preserves denomination and rejects a mismatched currency code or legacy export', () => {
+  for (const currency of ['USD', 'JPY', 'KWD']) {
+    const entry = tx({ amount: 12345 });
+    const exported = csv.exportCSV([entry], currency);
+    assert.deepEqual(csv.parseCSV(exported, currency), { transactions: [entry], errors: [] });
+    const rejected = csv.parseCSV(exported, 'INR');
+    assert.equal(rejected.transactions.length, 0);
+    assert.match(rejected.errors[0], new RegExp('Found ' + currency));
+  }
+  const entry = tx({ amount: 12345 });
+  const legacyExport = csv.exportCSV([entry]).replaceAll(/,"(?:Currency|INR)"(?=\r?\n|$)/g, '');
+  assert.deepEqual(csv.parseCSV(legacyExport).transactions, [entry]);
+  assert.match(csv.parseCSV(legacyExport, 'USD').errors[0], /Found INR/);
+  const untagged = 'Date,Amount,Description\n2026-11-10,-125,Cafe';
+  assert.equal(csv.parseCSV(untagged, 'JPY').transactions[0].amount, 125);
+  assert.match(csv.parseCSV(untagged.replace('125', '125.5'), 'JPY').errors[0], /whole amount/);
 });
 
 test('CSV rejects stray text following a closed quoted cell', () => {
