@@ -63,3 +63,4 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{
 
 .modal .gmail-scan-status{margin-top:18px}
 .gmail-alert-sender{max-width:24ch;overflow-wrap:anywhere}
+.gmail-alert-fields{display:grid;gap:6px;min-width:124px}

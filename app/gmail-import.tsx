@@ -2,8 +2,8 @@
 
 import Script from 'next/script';
 import { useEffect, useRef, useState } from 'react';
-import { selectedGmailTransactions, stageGmailAlerts, type AlertSelection } from '@/lib/bank-alert';
-import { money, validDate, type Transaction } from '@/lib/finance';
+import { gmailImportCategory, selectedGmailTransactions, stageGmailAlerts, type AlertSelection } from '@/lib/bank-alert';
+import { CATEGORIES, money, validDate, type Transaction } from '@/lib/finance';
 import { GMAIL_READ_SCOPE, GMAIL_SCAN_LIMIT, scanGmailAlerts, type GmailAlertScan } from '@/lib/gmail';
 
 type TokenResponse = { access_token?: string; scope?: string; error?: string };
@@ -89,6 +89,10 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
     setRows(current => current.map(row => row.id === id ? { ...row, type, selected: Boolean(type) && (row.selected || !row.possibleDuplicate) } : row));
   }
 
+  function changeCategory(id: string, category: string) {
+    setRows(current => current.map(row => row.id === id ? { ...row, category } : row));
+  }
+
   const selectedCount = rows.filter(row => row.selected).length;
   return (
     <>
@@ -121,10 +125,10 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
           {result.limited && <p className="field-help">This scan reached the limit of {GMAIL_SCAN_LIMIT} matching messages.</p>}
           {rows.length === 0 ? <p className="field-help">No new transaction alerts to import in this month.</p> : (
             <>
-              <p className="field-help">Confirm the senders and amounts. Choose a type for credits and check any possible matches before importing.</p>
+              <p className="field-help">Check senders, amounts and suggested categories before importing. Choose a type for credits and review possible matches.</p>
               <div className="csv-preview">
                 <table className="transaction-table">
-                  <thead><tr><th>Import</th><th>Alert</th><th>Type</th><th className="amount">Amount</th></tr></thead>
+                  <thead><tr><th>Import</th><th>Alert</th><th>Type and category</th><th className="amount">Amount</th></tr></thead>
                   <tbody>
                     {rows.map(row => (
                       <tr key={row.id}>
@@ -139,11 +143,20 @@ export function GmailImport({ clientId, initialMonth, transactions, saving, onIm
                           {row.possibleDuplicate && <div className="merchant-note">Possible match in your ledger</div>}
                         </td>
                         <td>
-                          <select className="select" aria-label={'Type for ' + row.description + ' on ' + row.date} value={row.type}
-                            disabled={saving} onChange={event => changeType(row.id, event.target.value as AlertSelection['type'])}>
-                            {row.direction === 'credit' ? <><option value="">Choose type</option><option value="income">Income</option><option value="refund">Refund</option></> : <option value="expense">Expense</option>}
-                            <option value="transfer">Transfer</option>
-                          </select>
+                          <div className="gmail-alert-fields">
+                            <select className="select" aria-label={'Type for ' + row.description + ' on ' + row.date} value={row.type}
+                              disabled={saving} onChange={event => changeType(row.id, event.target.value as AlertSelection['type'])}>
+                              {row.direction === 'credit' ? <><option value="">Choose type</option><option value="income">Income</option><option value="refund">Refund</option></> : <option value="expense">Expense</option>}
+                              <option value="transfer">Transfer</option>
+                            </select>
+                            <label>
+                              <span className="merchant-note">Category</span>
+                              <select className="select" aria-label={'Category for ' + row.description + ' on ' + row.date} value={gmailImportCategory(row)}
+                                disabled={saving || !row.type || row.type === 'transfer'} onChange={event => changeCategory(row.id, event.target.value)}>
+                                {CATEGORIES.map(category => <option key={category} value={category}>{category.charAt(0).toUpperCase() + category.slice(1)}</option>)}
+                              </select>
+                            </label>
+                          </div>
                         </td>
                         <td className="amount">{money(row.amount)}</td>
                       </tr>

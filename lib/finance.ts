@@ -108,8 +108,8 @@ export function filterTransactions(transactions: Transaction[], selection: Selec
   return selected;
 }
 
-function normalized(value: string): string { return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim(); }
-export function transactionFingerprint(t: Transaction): string { return `${t.date}|${t.type}|${t.amount}|${normalized(t.description) || t.description.normalize('NFKC').trim().toLowerCase()}`; }
+export function normalizeDescription(value: string): string { return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim(); }
+export function transactionFingerprint(t: Transaction): string { return `${t.date}|${t.type}|${t.amount}|${normalizeDescription(t.description) || t.description.normalize('NFKC').trim().toLowerCase()}`; }
 export function outstandingBills(state: FinanceState, month: string) {
   monthValue(month);
   const lastDay = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate();
@@ -119,8 +119,8 @@ export function outstandingBills(state: FinanceState, month: string) {
   // then the nearest due day. Tied matches remain unresolved for user review.
   for (const t of filterTransactions(state.transactions, { month })) {
     if (t.type !== 'expense' && t.type !== 'refund') continue;
-    const description = ` ${normalized(t.description)} `;
-    const candidates = bills.map(bill => ({ bill, merchant: normalized(bill.name), distance: Math.abs(Number(t.date.slice(8)) - Math.min(lastDay, bill.day)) }))
+    const description = ` ${normalizeDescription(t.description)} `;
+    const candidates = bills.map(bill => ({ bill, merchant: normalizeDescription(bill.name), distance: Math.abs(Number(t.date.slice(8)) - Math.min(lastDay, bill.day)) }))
       .filter(({ bill, merchant }) => merchant && t.category === bill.category && description.includes(` ${merchant} `))
       .sort((a, b) => b.merchant.length - a.merchant.length || a.distance - b.distance);
     const winner = candidates[0];
@@ -239,8 +239,8 @@ export function reviewFinance(state: FinanceState, month: string): FinanceReview
   const unpaid = outstandingBills(state, month).filter((b) => b.remaining > 0);
   if (unpaid.length) findings.push({ id: 'upcoming-bills', title: `${money(current.upcomingTotal)} in unmatched bills`, detail: `${unpaid.map((b) => `${b.name}: ${money(b.remaining)} due ${b.dueDate}`).join('; ')}. No full matching payment was found in this month's records. Confirm actual payment status before acting.`, severity: 'warning', transactionIds: unpaid.flatMap((b) => b.transactionIds) });
   for (const bill of state.bills.filter((b) => b.active && b.category === 'subscriptions')) {
-    const merchant = normalized(bill.name);
-    const match = (t: Transaction) => t.type === 'expense' && t.category === bill.category && !!merchant && ` ${normalized(t.description)} `.includes(` ${merchant} `);
+    const merchant = normalizeDescription(bill.name);
+    const match = (t: Transaction) => t.type === 'expense' && t.category === bill.category && !!merchant && ` ${normalizeDescription(t.description)} `.includes(` ${merchant} `);
     const now = tx.filter(match).sort((a, b) => b.date.localeCompare(a.date))[0];
     const prior = filterTransactions(state.transactions, { month: previousMonth }).filter(match).sort((a, b) => b.date.localeCompare(a.date))[0];
     if (now && prior && now.amount > prior.amount) findings.push({ id: `price-${bill.id}`, title: `${bill.name} payment increased`, detail: `Latest payment was ${money(now.amount)}, compared with ${money(prior.amount)} last month. Check whether your plan, usage or pricing changed.`, severity: 'info', transactionIds: [now.id, prior.id] });

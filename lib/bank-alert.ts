@@ -1,4 +1,4 @@
-import { toMinor, validDate, type Transaction, type TransactionType } from "./finance";
+import { CATEGORIES, normalizeDescription, toMinor, validDate, type Transaction, type TransactionType } from "./finance";
 
 type AlertDirection = "debit" | "credit";
 type ParsedAlert = {
@@ -7,10 +7,18 @@ type ParsedAlert = {
   direction: AlertDirection;
   description: string;
   reference?: string;
+  suggestedCategory?: string;
 };
 
 export type GmailAlert = Omit<ParsedAlert, "reference"> & { id: string; sender: string };
-export type AlertSelection = GmailAlert & { type: TransactionType | ""; selected: boolean; possibleDuplicate: boolean };
+type CategoryHistory = { spending?: string; income?: string };
+export type AlertSelection = GmailAlert & {
+  type: TransactionType | "";
+  category?: string;
+  categoryHistory?: CategoryHistory;
+  selected: boolean;
+  possibleDuplicate: boolean;
+};
 
 const moneyPattern = "(?:₹|\\bINR|\\bRs\\.?)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)(?![0-9,]|\\.\\d)";
 const directionPattern = "(debited|credited|spent)";
@@ -19,6 +27,29 @@ const trailingAmount = new RegExp("\\b" + directionPattern + "\\s*(?:(?:with|by|
 const amountField = new RegExp("^\\s*(?:transaction\\s+|debit\\s+|credit\\s+)?amount\\s*[:=]\\s*" + moneyPattern, "gim");
 const BANK_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const emailIdPrefix = "gmail-";
+const INCOME_CATEGORIES = new Set(["salary", "freelance"]);
+const GENERIC_DESCRIPTIONS = new Set(["bank payment", "bank credit"]);
+const CATEGORY_TERMS: readonly [string, RegExp][] = [
+  ["food", / (?:swiggy(?:upi|food|instamart)?|zomato(?:upi|ltd)?|blinkit|zepto|big ?basket|d ?mart|kirana|uber eats|food|grocer(?:y|ies)|supermarket|restaurants?|caf[eé]|bakery|dining) /u],
+  ["shopping", / (?:amazon(?! (?:pay|prime|music) )|flipkart|myntra|ajio|decathlon|shopping|clothing|electronics) /u],
+  ["transport", / (?:uber(?! eats )|ola|rapido|irctc|transport|metro (?:rail|card|recharge)|railway|train tickets?|taxi|cab fare|petrol|fuel|toll) /u],
+  ["housing", / (?:rent|housing|electricity|property maintenance|water bill|gas bill|broadband|internet bill) /u],
+  ["subscriptions", / (?:netflix|spotify|amazon prime|prime video|youtube premium|subscriptions?) /u],
+  ["health", / (?:health|hospital|clinic|pharmacy|medical|medplus|pharmeasy|diagnostics) /u],
+  ["education", / (?:education|campus books|textbooks?|school fees?|tuition|university|coursera|udemy) /u],
+  ["entertainment", / (?:entertainment|bookmyshow|pvr|inox|cinema|movie tickets?|concert tickets?) /u],
+  ["salary", / (?:salary|payroll|stipend) /u],
+  ["freelance", / (?:freelance|freelancer|upwork|fiverr) /u],
+];
+
+function categoryFromAlert(merchant: string, text: string): string | undefined {
+  const paymentPurpose = /(?:^|\n)\s*(?:purpose|remarks|payment note|merchant category|category)\s*[:=]\s*([^\n]{1,100})/i.exec(text)?.[1];
+  // Use merchant words from a UPI address without retaining the address or any payment note.
+  const upiPayee = /\b(?:to|from)\s+(?:vpa|upi(?:\s+id)?)\s*[:=]?\s*([a-z\d][a-z\d._-]{1,63})@[a-z\d.-]+/i.exec(text)?.[1];
+  const evidence = [merchant, upiPayee ?? "", paymentPurpose ?? ""].map(value => ` ${normalizeDescription(value.split("@", 1)[0])} `);
+  const categories = CATEGORY_TERMS.filter(([, pattern]) => evidence.some(value => pattern.test(value)));
+  return categories.length === 1 ? categories[0][0] : undefined;
+}
 
 function dateFromAlert(text: string): string | undefined {
   const dates = new Set<string>();
@@ -58,13 +89,14 @@ export function parseBankAlert(body: string, subject = ""): ParsedAlert | null {
   let amount: number;
   try { amount = toMinor(amounts[0].amount); } catch { return null; }
   const direction = amounts[0].movement.toLowerCase() === "credited" ? "credit" : "debit";
-  const target = (/(?:^|\n)\s*(?:merchant|payee|beneficiary)\s*[:=]\s*([^\n]{1,90})/i.exec(text)?.[1]
-    ?? /\bat\s+([a-z][^\n]{1,70}?)(?=\s+on\s+\d|[.;]|\n|$)/i.exec(text)?.[1])?.trim();
+  const target = (/(?:^|\n)\s*(?:(?:merchant|payee|beneficiary)(?: name)?|payee (?:vpa|upi id))\s*[:=]\s*([^\n]{1,90})/i.exec(text)?.[1]
+    ?? /\bat\s+([\p{L}][^\n]{1,70}?)(?=\s+on\s+\d|[.;]|\n|$)/iu.exec(text)?.[1])?.trim();
   // Account numbers, phone numbers and UPI addresses are never used as display names.
   const description = target && /^[\p{L}\p{N} .,&'’()/-]+$/u.test(target) && !/\d{3,}|\b(?:account|a\/c|vpa|card)\b/i.test(target)
     ? target : direction === "debit" ? "Bank payment" : "Bank credit";
   const reference = /\b(?:UPI\s+(?:transaction\s+)?(?:ref(?:erence)?|RRN)|UTR|RRN|transaction\s+(?:ID|ref(?:erence)?))(?:\s+(?:no\.?|number|ID))?\s*(?:is\s+)?[:=#-]?\s*([A-Z0-9]{8,35})\b/i.exec(text)?.[1];
-  return { amount, date, direction, description, ...(reference && /\d{4}/.test(reference) ? { reference: reference.toUpperCase() } : {}) };
+  const suggestedCategory = categoryFromAlert(target ?? "", text);
+  return { amount, date, direction, description, ...(suggestedCategory ? { suggestedCategory } : {}), ...(reference && /\d{4}/.test(reference) ? { reference: reference.toUpperCase() } : {}) };
 }
 
 export function isGmailTransaction(transaction: Pick<Transaction, "id">): boolean {
@@ -84,13 +116,34 @@ export function stageGmailAlerts(alerts: GmailAlert[], ledger: Transaction[]): A
   const ids = new Set(ledger.map(entry => entry.id));
   // Date and amount alone are evidence for a review, never proof of a duplicate.
   const movements = new Set(ledger.map(entry => JSON.stringify([entry.date, entry.amount])));
+  const merchantCategories = new Map<string, CategoryHistory>();
+  for (const entry of ledger) {
+    if (entry.type === "transfer" || entry.category === "other") continue;
+    const merchant = normalizeDescription(entry.description);
+    if (!merchant || GENERIC_DESCRIPTIONS.has(merchant)) continue;
+    const categories = merchantCategories.get(merchant) ?? {};
+    const group = entry.type === "income" ? "income" : "spending";
+    const previous = categories[group];
+    categories[group] = !previous || previous === entry.category ? entry.category : "other";
+    merchantCategories.set(merchant, categories);
+  }
   return alerts.flatMap(alert => {
     if (ids.has(alert.id)) return [];
     ids.add(alert.id);
     const possibleDuplicate = movements.has(JSON.stringify([alert.date, alert.amount]));
     const type = alert.direction === "debit" ? "expense" : "";
-    return [{ ...alert, type, selected: Boolean(type) && !possibleDuplicate, possibleDuplicate }];
+    const categoryHistory = merchantCategories.get(normalizeDescription(alert.description));
+    return [{ ...alert, categoryHistory, type, selected: Boolean(type) && !possibleDuplicate, possibleDuplicate }];
   });
+}
+
+export function gmailImportCategory(row: Pick<AlertSelection, "type" | "category" | "categoryHistory" | "suggestedCategory">): string {
+  if (!row.type || row.type === "transfer") return "other";
+  if (row.category) return row.category;
+  const fromHistory = row.categoryHistory?.[row.type === "income" ? "income" : "spending"];
+  if (fromHistory) return fromHistory;
+  const suggestion = row.suggestedCategory;
+  return suggestion && INCOME_CATEGORIES.has(suggestion) === (row.type === "income") ? suggestion : "other";
 }
 
 export function selectedGmailTransactions(rows: AlertSelection[], addedAt: string): Transaction[] {
@@ -98,6 +151,8 @@ export function selectedGmailTransactions(rows: AlertSelection[], addedAt: strin
   return selected.map(row => {
     const permitted = row.direction === "debit" ? ["expense", "transfer"] : ["income", "refund", "transfer"];
     if (!row.type || !permitted.includes(row.type)) throw new Error("Choose a transaction type for each selected alert.");
-    return { id: row.id, date: row.date, amount: row.amount, description: row.description, type: row.type, category: "other", createdAt: addedAt };
+    const category = gmailImportCategory(row);
+    if (!CATEGORIES.includes(category)) throw new Error("Choose a valid category for each selected alert.");
+    return { id: row.id, date: row.date, amount: row.amount, description: row.description, type: row.type, category, createdAt: addedAt };
   });
 }
