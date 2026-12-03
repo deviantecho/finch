@@ -13,7 +13,7 @@
     "start:node": "npm run start",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:migrate": "node scripts/migrate-postgres.mjs",
-    "test": "node --experimental-strip-types --test lib/finance.test.ts lib/server/*.test.mjs",
+    "test": "node --experimental-strip-types --test lib/finance.test.ts lib/server/*.test.mjs evals/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

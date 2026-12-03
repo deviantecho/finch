@@ -4,7 +4,7 @@ A personal-finance workspace that turns an expense ledger into an evidence-backe
 
 Built by Devesh Kumar Singh with Next.js, React, TypeScript and PostgreSQL.
 
-[Source](https://github.com/deviantecho/finch) · [Live demo](https://finch-deviantecho.onrender.com) · [CI checks](https://github.com/deviantecho/finch/actions/workflows/ci.yml)
+[Source](https://github.com/deviantecho/finch) · [Live demo](https://finch-deviantecho.onrender.com) · [Agent evaluation](evals/README.md) · [CI checks](https://github.com/deviantecho/finch/actions/workflows/ci.yml)
 
 The public application runs on Render with Neon PostgreSQL and OpenRouter tool-calling reviews.
 
@@ -55,17 +55,17 @@ The model defaults to `google/gemini-3-flash-preview`, configurable through `OPE
 
 ### What makes the review agentic?
 
-The first model turn requests a financial-summary tool. Subsequent turns can choose investigation tools and use their results to decide the next step. The server executes the requested tools, sends their results back to the model, and records the successful steps. A final live answer is rejected unless a summary for the requested month was successfully computed.
+Finch computes the selected month's summary before calling the model. The model can answer simple questions from that evidence in a single request. For questions that need investigation, it chooses a tool, reads the result and decides what to check next. The investigation trail shows the summary and the tools that ran successfully.
 
 | Tool | Purpose |
 | --- | --- |
-| `get_financial_summary` | Compute trusted totals, balance, budget headroom and unmatched bills. |
-| `search_transactions` | Find evidence by month, category, type or merchant; return up to 40 records. |
-| `inspect_recurring_bills` | Inspect confirmed schedules and deterministic recurring-payment findings. |
-| `investigate_changes` | Compare calendar months and inspect category changes. |
-| `simulate_budget` | Preview changing one existing category budget without saving. |
+| `get_financial_summary` | Get recorded totals, balance, budget headroom and unmatched bills for another month. |
+| `search_transactions` | Get exact totals across all matches, including refunds, with optional merchant, category and date filters and up to 40 example receipts. |
+| `inspect_recurring_bills` | Get due dates, net matched payments, unpaid amounts in the ledger and subscription payment changes. |
+| `investigate_changes` | Compare total and category spending between adjacent months and check for possible duplicates. |
+| `simulate_budget` | Preview an existing category limit, its overage and overall budget headroom. |
 
-Execution is bounded to five provider requests, twelve total tool calls and four calls in one turn. Provider requests have a 30-second timeout, 1,600 output-token limit and bounded tool-result context. An elapsed-time check stops new rounds after 80 seconds. These controls bound work; they do not guarantee a fixed end-to-end latency.
+Execution is bounded to five provider requests and twelve evidence steps, including the initial summary. Each model turn can request up to four tools. Requests have a 1,200 output-token limit and up to 30 seconds within the 80-second review budget.
 
 Tools cannot mutate the ledger, transfer money, cancel bills or contact anyone. Merchant descriptions are treated as untrusted data. Deterministic totals provide evidence, but the model can still explain that evidence incorrectly.
 
@@ -148,7 +148,7 @@ npm run build
 node scripts/smoke-test.mjs http://localhost:5173
 ```
 
-`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL.
+`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL. [The agent evaluation](evals/README.md) runs separately with fictional ledgers and a live model.
 
 The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. Automated provider tests use mocked responses; they do not measure model accuracy. Deployed database and provider behavior require separate smoke checks.
 
