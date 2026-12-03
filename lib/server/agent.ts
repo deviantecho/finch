@@ -5,6 +5,7 @@ import { HttpError } from "./http";
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 type ModelMessage = { role: string; content?: string | null; tool_calls?: ToolCall[]; tool_call_id?: string; reasoning_details?: unknown };
+export const DEFAULT_FINANCE_MODEL = "google/gemini-3-flash-preview";
 
 export class ReviewProviderUnavailable extends HttpError {
   constructor(message: string) { super(503, message); }
@@ -22,7 +23,7 @@ const instructions = [
 export async function runFinanceAgent(input: {
   state: FinanceState; month: string; question: string; apiKey: string; model?: string; fetcher?: typeof fetch;
 }) {
-  const model = input.model || "google/gemini-3-flash-preview";
+  const model = input.model || DEFAULT_FINANCE_MODEL;
   const callFetch = input.fetcher || fetch;
   const asOfDate = budgetAsOfDate();
   const initial = financialSummary(input.state, input.month, asOfDate);

@@ -33,7 +33,16 @@ The interface uses light blue surfaces, navy accents and a sidebar, a large bala
 - Account-scoped PostgreSQL persistence with optimistic versions to reject stale writes.
 - Read-only AI tools for summaries, transaction evidence, recurring bills, month comparisons and budget scenarios.
 - Visible tool traces and deterministic findings alongside the generated explanation.
+- A conversational Money Plan that drafts category limits, savings targets, recurring schedules and transaction category fixes from ledger evidence.
 - A self-contained fictional demo that works without a database or model key.
+
+### Build a Money Plan
+
+Open **Money plan** from the sidebar. Answer in your own words or choose a quick reply. Finch asks about your priorities, income and spending you want to protect. It follows up on the target and deadline for any goal you mention. Choose **Draft from my ledger** to skip ahead.
+
+Finch uses up to three recent completed calendar months, known bills, and spending recorded so far this month. It compares the proposed category limits and goal pace with the income you chose. When spending history is incomplete, it labels headroom as unknown. Possible bills require consistent payment evidence across three months. Category suggestions show similar payments from the ledger. Check the supporting records and approve the updates you want to apply together.
+
+Saved preferences stay with the workspace and come back with its backup. Finch saves the structured preferences you approve and leaves the interview transcript out of the workspace. Optional OpenRouter assistance interprets a typed reply with your permission. Only the reply, question identifier and currency are sent for interpretation. Money Plan works with guided prompts even when live AI is unavailable, and personal workspaces containing Gmail imports use the guided flow.
 
 ## Architecture
 
@@ -138,7 +147,7 @@ Google authorizes read-only access to the mailbox. Finch fetches up to 100 messa
 
 A public Gmail connection requires an appropriately configured external OAuth app and Google's restricted-scope review where applicable. The public demo does not expose the Gmail connection without its own configured client. Finch's use of information from Google Workspace scopes is subject to Google's Limited Use requirements. [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)
 
-Live-review quotas are five anonymous attempts per visitor/day, twenty authenticated attempts per account/day and one hundred globally/day. On Render, visitor identity uses the edge-provided address; on other hosts anonymous users share a quota. Counters use fixed UTC-day buckets in PostgreSQL. Failed provider attempts can consume allowance. Sign-in and registration have separate fixed-window throttles. These are application controls, not a guaranteed provider spending cap.
+Live reviews and AI-assisted planning replies share quotas of five anonymous attempts per visitor/day, twenty authenticated attempts per account/day and one hundred globally/day. On Render, visitor identity uses the edge-provided address; on other hosts anonymous users share a quota. Counters use fixed UTC-day buckets in PostgreSQL. Failed provider attempts can consume allowance. Sign-in and registration have separate fixed-window throttles. The provider’s own account limits control spending.
 
 ## Deploy on Render
 

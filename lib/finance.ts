@@ -2,10 +2,22 @@ export type TransactionType = 'income' | 'expense' | 'transfer' | 'refund';
 export interface Transaction { id: string; type: TransactionType; amount: number; category: string; description: string; date: string; createdAt: string }
 export interface Budget { id: string; category: string; limit: number }
 export interface Bill { id: string; name: string; amount: number; day: number; category: string; active: boolean }
-export interface Goal { id: string; name: string; target: number; saved: number }
+export interface Goal { id: string; name: string; target: number; saved: number; targetMonth?: string }
 export interface Audit { id: string; date: string; action: string; detail: string }
-export interface FinanceState { transactions: Transaction[]; budgets: Budget[]; bills: Bill[]; goals: Goal[]; audit: Audit[]; currency: string; openingBalance: number }
+export const PLAN_PRIORITIES = ['budget', 'saving', 'transactions', 'bills'] as const;
+export const PLAN_INCOME_MODES = ['recorded', 'variable', 'entered', 'unknown'] as const;
+export interface PlanProfile {
+  priority?: typeof PLAN_PRIORITIES[number];
+  incomeMode?: typeof PLAN_INCOME_MODES[number];
+  monthlyIncome?: number;
+  protectedCategories?: string[];
+  goalName?: string;
+  goalTarget?: number;
+  goalMonth?: string;
+}
+export interface FinanceState { transactions: Transaction[]; budgets: Budget[]; bills: Bill[]; goals: Goal[]; audit: Audit[]; currency: string; openingBalance: number; planProfile?: PlanProfile }
 export const CATEGORIES = ['food', 'shopping', 'transport', 'housing', 'subscriptions', 'health', 'education', 'entertainment', 'other', 'salary', 'freelance'];
+export const SPENDING_CATEGORIES = CATEGORIES.filter(category => category !== 'salary' && category !== 'freelance');
 export const CATEGORY_COLORS: Record<string, string> = {
   food: '#376a9e', shopping: '#98634b', transport: '#417b8e', housing: '#666a9a',
   subscriptions: '#78658d', health: '#9a5570', education: '#526c94', entertainment: '#9b6d35',
@@ -74,6 +86,31 @@ function uniqueIds<T extends { id: string }>(items: T[], label: string): T[] {
   if (new Set(items.map((x) => x.id)).size !== items.length) throw new Error(`${label} contains duplicate IDs.`);
   return items;
 }
+function planMonth(value: unknown): string {
+  if (typeof value !== 'string' || !validDate(`${value}-01`)) throw new Error('Choose a valid target month.');
+  return value;
+}
+export function validatePlanProfile(value: unknown): PlanProfile {
+  const data = record(value, 'Money plan preferences');
+  const profile: PlanProfile = {};
+  if (data.priority !== undefined) {
+    if (!PLAN_PRIORITIES.includes(data.priority as typeof PLAN_PRIORITIES[number])) throw new Error('Choose a planning priority.');
+    profile.priority = data.priority as typeof PLAN_PRIORITIES[number];
+  }
+  if (data.incomeMode !== undefined) {
+    if (!PLAN_INCOME_MODES.includes(data.incomeMode as typeof PLAN_INCOME_MODES[number])) throw new Error('Choose how to estimate income.');
+    profile.incomeMode = data.incomeMode as typeof PLAN_INCOME_MODES[number];
+  }
+  if (data.monthlyIncome !== undefined && profile.incomeMode === 'entered') profile.monthlyIncome = amount(data.monthlyIncome, 'Planning income');
+  if (data.protectedCategories !== undefined) {
+    if (!Array.isArray(data.protectedCategories) || data.protectedCategories.length > SPENDING_CATEGORIES.length || data.protectedCategories.some(item => !SPENDING_CATEGORIES.includes(item))) throw new Error('Choose valid spending categories.');
+    profile.protectedCategories = [...new Set(data.protectedCategories as string[])];
+  }
+  if (data.goalName !== undefined) profile.goalName = text(data.goalName, 'Goal name', 100);
+  if (data.goalTarget !== undefined) profile.goalTarget = amount(data.goalTarget, 'Goal target', false);
+  if (data.goalMonth !== undefined) profile.goalMonth = planMonth(data.goalMonth);
+  return profile;
+}
 export function validateState(data: unknown): FinanceState {
   const s = record(data, 'Backup');
   if (!isSupportedCurrency(s.currency)) throw new Error('Choose a supported workspace currency.');
@@ -96,9 +133,12 @@ export function validateState(data: unknown): FinanceState {
     if (!Number.isInteger(b.day) || Number(b.day) < 1 || Number(b.day) > 31 || typeof b.active !== 'boolean') throw new Error('Invalid bill schedule.');
     return { id: text(b.id, 'Bill ID', 100), name: text(b.name, 'Bill name', 100), amount: amount(b.amount, 'Bill amount', false), day: Number(b.day), category: category(b.category), active: b.active };
   }), 'Bills');
-  const goals = uniqueIds(list('goals', 100).map((value): Goal => { const g = record(value, 'Goal'); return { id: text(g.id, 'Goal ID', 100), name: text(g.name, 'Goal name', 100), target: amount(g.target, 'Goal target', false), saved: amount(g.saved, 'Goal saved') }; }), 'Goals');
+  const goals = uniqueIds(list('goals', 100).map((value): Goal => {
+    const g = record(value, 'Goal');
+    return { id: text(g.id, 'Goal ID', 100), name: text(g.name, 'Goal name', 100), target: amount(g.target, 'Goal target', false), saved: amount(g.saved, 'Goal saved'), ...(g.targetMonth === undefined ? {} : { targetMonth: planMonth(g.targetMonth) }) };
+  }), 'Goals');
   const audit = uniqueIds(list('audit', 2000).map((value): Audit => { const a = record(value, 'History'); const date = text(a.date, 'History date', 64); if (!validTimestamp(date)) throw new Error('Invalid history timestamp; use ISO format with a timezone.'); return { id: text(a.id, 'History ID', 100), date, action: text(a.action, 'History action', 100), detail: text(a.detail, 'History detail', 1000) }; }), 'History');
-  return { transactions, budgets, bills, goals, audit, currency: s.currency, openingBalance: amount(s.openingBalance, 'Opening balance') };
+  return { transactions, budgets, bills, goals, audit, currency: s.currency, openingBalance: amount(s.openingBalance, 'Opening balance'), ...(s.planProfile === undefined ? {} : { planProfile: validatePlanProfile(s.planProfile) }) };
 }
 
 export function toMinor(value: string, currency = DEFAULT_CURRENCY, allowZero = false): number {
@@ -147,6 +187,11 @@ export function changeWorkspaceCurrency(state: FinanceState, currency: string): 
     budgets: state.budgets.map(entry => ({ ...entry, limit: rescale(entry.limit) })),
     bills: state.bills.map(entry => ({ ...entry, amount: rescale(entry.amount) })),
     goals: state.goals.map(entry => ({ ...entry, target: rescale(entry.target), saved: rescale(entry.saved) })),
+    ...(state.planProfile ? { planProfile: {
+      ...state.planProfile,
+      ...(state.planProfile.monthlyIncome === undefined ? {} : { monthlyIncome: rescale(state.planProfile.monthlyIncome) }),
+      ...(state.planProfile.goalTarget === undefined ? {} : { goalTarget: rescale(state.planProfile.goalTarget) }),
+    } } : {}),
   };
 }
 type Selection = { search?: string; type?: string; category?: string; month?: string };
