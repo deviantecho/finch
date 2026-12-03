@@ -60,3 +60,6 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{
 @media(max-width:1250px){.nav-link{font-size:12px}.nav-count{font-size:10px}.category-legend,.category-legend strong{font-size:11px}}
 @media(max-width:700px){.page-heading p{font-size:13px}.transaction-table td,.transaction-table td.amount,.merchant-name{font-size:13px}.heading-actions .btn{font-size:12px}.agent-copy{font-size:13px}.wealth-metrics small{font-size:10px}.panel-header .btn-small{font-size:11px}.settings-row,.settings-row strong{font-size:13px}.data-note,.field-help{font-size:11px}.page-footer{font-size:10px}.balance-amount{overflow-wrap:anywhere}}
 .mobile-settings{display:none}@media(max-width:700px){.mobile-settings{display:inline-flex}}
+
+.modal .gmail-scan-status{margin-top:18px}
+.gmail-alert-sender{max-width:24ch;overflow-wrap:anywhere}

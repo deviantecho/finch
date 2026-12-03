@@ -126,6 +126,18 @@ Personal reads and writes derive ownership from the authenticated cookie, not a 
 
 Live personal reviews require explicit provider-sharing consent. Relevant ledger details and the question are sent to OpenRouter and the selected provider. Passwords and account identity are not included in model prompts. Guided checks make no model-provider call. Personal records are not end-to-end encrypted; this is not an audited banking system. Deleting workspace records clears finance data, not the account and password.
 
+### Import bank alerts from Gmail
+
+The optional importer reads a user's Gmail label named `Finch` for the month they select. Senders are chosen by the user through Gmail filters. The parser recognizes common INR debit, card spend and credit alerts in plain text or HTML. The user checks the proposed transactions and chooses how to classify credits before saving. The first formats were tested with fictional HDFC-style alerts and fixtures for other bank layouts. A bank may use different templates or omit alerts for some transfers, so compare the imported ledger with your statement.
+
+1. For personal testing, create a Personal mode project in Google Cloud, enable Gmail API and create a web OAuth client. Add `http://localhost` and `http://localhost:5173` under Authorized JavaScript origins for local development. [Personal mode](https://support.google.com/cloud/answer/13464323) · [Google OAuth client setup](https://developers.google.com/identity/oauth2/web/guides/get-google-api-clientid)
+2. Set `NEXT_PUBLIC_FINCH_GMAIL_CLIENT_ID` in `.env.local` and restart Finch. This is a client ID, so Next.js makes it available in the browser. The app does not need a Google client secret or your Gmail password.
+3. In Gmail, create the label `Finch`. Build a filter using the exact sender address shown in a bank alert you recognize, and apply the label to matching messages. In Finch, sign in, open **Transactions → Import Gmail**, pick a month, and authorize the scan. Review and import the entries you want to keep.
+
+Google authorizes read-only access to the mailbox. Finch fetches message bodies only from the `Finch` label and scans up to the newest 100 messages per selected month. The browser processes the email text and keeps the Google access token only for the scan. Finch stores confirmed transaction fields and a deduplication ID in your personal ledger. Workspaces containing Gmail imports use guided reviews, which keep email-derived records out of OpenRouter. You can disconnect Finch in your [Google Account connections](https://myaccount.google.com/connections) and delete imported entries in Finch.
+
+A public Gmail connection requires an appropriately configured external OAuth app and Google's restricted-scope review where applicable. The public demo does not expose the Gmail connection without its own configured client. Finch's use of information from Google Workspace scopes is subject to Google's Limited Use requirements. [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)
+
 Live-review quotas are five anonymous attempts per visitor/day, twenty authenticated attempts per account/day and one hundred globally/day. On Render, visitor identity uses the edge-provided address; on other hosts anonymous users share a quota. Counters use fixed UTC-day buckets in PostgreSQL. Failed provider attempts can consume allowance. Sign-in and registration have separate fixed-window throttles. These are application controls, not a guaranteed provider spending cap.
 
 ## Deploy on Render
@@ -156,6 +168,6 @@ The smoke script is read-only by default. Add `--review` to explicitly request o
 
 ## Scope and source
 
-INR, manual/CSV records and monthly schedules are supported. Bank sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
+INR, manual and CSV records, on-demand Gmail alerts with a configured client, and monthly schedules are supported. Direct bank and Google Pay sync, automatic payments, investment or tax advice, background polling, household sharing and password recovery are outside this version. Budgets are repeated category limits rather than historical budget snapshots. JSONB workspace replacement is deliberately simple; larger deployments would need granular mutations, pagination and a more normalized ledger.
 
 The application is MIT licensed; third-party dependencies retain their own licenses. See [LICENSE](LICENSE).

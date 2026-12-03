@@ -1,4 +1,5 @@
 import { getAuthenticatedUser } from "@/lib/server/auth";
+import { isGmailTransaction } from "@/lib/bank-alert";
 import { storageConfigured } from "@/lib/server/database";
 import { validateState, reviewFinance, type FinanceState } from "@/lib/finance";
 import { ReviewProviderUnavailable, runFinanceAgent } from "@/lib/server/agent";
@@ -21,7 +22,6 @@ export async function POST(request: Request) {
     let state: FinanceState;
     if (body.mode === "personal") {
       if (!user) throw new HttpError(401, "Sign in to review your personal finances.");
-      requireReviewConsent(body.mode, body.consent, liveAIConfigured);
       state = (await readWorkspace(user.userId)).state;
     } else {
       try { state = validateState(body.state); }
@@ -32,7 +32,11 @@ export async function POST(request: Request) {
       const answer = [report.summary, ...report.findings.map(finding => finding.title + ": " + finding.detail), note].join("\n\n");
       return json({ mode: "guided", answer, steps: report.tools, findings: report.findings });
     };
+    if (state.transactions.some(isGmailTransaction)) {
+      return guided("This rules-based review includes Gmail imports and runs without an external AI provider.");
+    }
     if (!liveAIConfigured) return guided("This is a rules-based review. Live AI is not configured.");
+    requireReviewConsent(body.mode, body.consent, liveAIConfigured);
     await reserveReview(request, user?.userId ?? null);
     try {
       return json(await runFinanceAgent({ state, month, question: question.trim(), apiKey: process.env.OPENROUTER_API_KEY!, model: process.env.OPENROUTER_MODEL }));
