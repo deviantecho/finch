@@ -16,14 +16,27 @@ export function Modal({ title, children, onClose, footer, className }: {
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>('input,select,textarea,button')?.focus();
+    function focusableItems() {
+      const selector = 'button:not(:disabled),input:not(:disabled):not([type="hidden"]),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex]:not([tabindex="-1"])';
+      return [...(ref.current?.querySelectorAll<HTMLElement>(selector) ?? [])]
+        .filter(item => item.getClientRects().length > 0);
+    }
+    focusableItems()[0]?.focus();
     function handleKey(event: KeyboardEvent) {
       if (event.key === 'Escape') closeRef.current();
       if (event.key !== 'Tab') return;
-      const items = ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]');
-      if (!items?.length) return;
+      const items = focusableItems();
+      if (!items.length) {
+        event.preventDefault();
+        return;
+      }
       const first = items[0], last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      // Clicking non-focusable dialog content moves focus to the body; Tab
+      // from there must re-enter the dialog, not reach the page behind it.
+      if (!items.includes(document.activeElement as HTMLElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
