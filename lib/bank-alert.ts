@@ -52,13 +52,19 @@ function categoryFromAlert(merchant: string, text: string): string | undefined {
   return categories.length === 1 ? categories[0][0] : undefined;
 }
 
+const MONTH_NAME = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
 function dateFromAlert(text: string, currency: string): string | undefined {
   const dates = new Set<string>();
-  for (const [, value] of text.matchAll(/\b(?:on|txn date|transaction date|date)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[ /-](?:[a-z]{3,9}|\d{1,2}),?[ /-]\d{2}(?:\d{2})?)(?![\d-])/gi)) {
+  // Month-name dates are unambiguous in either order ("3 December 2026",
+  // "December 3rd, 2026"); numeric dates keep the conservative rules below.
+  const datePattern = new RegExp(String.raw`\b(?:on|txn date|transaction date|date)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?[ /-](?:[a-z]{3,9}\.?|\d{1,2}),?[ /-]\d{2}(?:\d{2})?|(?:${MONTH_NAME})\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{2}(?:\d{2})?)(?![\d-])`, "gi");
+  for (const [, value] of text.matchAll(datePattern)) {
     let date = value;
     if (!/^\d{4}-/.test(value)) {
       const parts = value.replace(",", "").split(/[ /-]/);
-      let [day, rawMonth] = parts;
+      let [day, rawMonth] = /^\d/.test(parts[0]) ? parts : [parts[1], parts[0]];
+      day = day.replace(/(?:st|nd|rd|th)$/i, "");
       const rawYear = parts[2];
       const numericMonth = /^\d+$/.test(rawMonth);
       if (numericMonth && currency !== DEFAULT_CURRENCY) {
@@ -106,7 +112,7 @@ export function parseBankAlert(body: string, subject = "", currency = DEFAULT_CU
   try { amount = toMinor(amounts[0].amount, currency); } catch { return null; }
   const direction = amounts[0].movement.toLowerCase() === "credited" ? "credit" : "debit";
   const target = (/(?:^|\n)\s*(?:(?:merchant|payee|beneficiary)(?: name)?|payee (?:vpa|upi id))\s*[:=]\s*([^\n]{1,90})/i.exec(text)?.[1]
-    ?? /\bat\s+([\p{L}][^\n]{1,70}?)(?=\s+on\s+\d|[.;]|\n|$)/iu.exec(text)?.[1])?.trim();
+    ?? /\bat\s+([\p{L}][^\n]{1,70}?)(?=\s+on\s+(?:\d|[a-z]{3,9}\.?\s+\d)|[.;]|\n|$)/iu.exec(text)?.[1])?.trim();
   // Account numbers, phone numbers and UPI addresses are never used as display names.
   const description = target && /^[\p{L}\p{N} .,&'’()/-]+$/u.test(target) && !/\d{3,}|\b(?:account|a\/c|vpa|card)\b/i.test(target)
     ? target : direction === "debit" ? "Bank payment" : "Bank credit";
