@@ -306,21 +306,25 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   async function modelRequest<T>(path: string, payload: object, timeout: number): Promise<T | null> {
     const controller = new AbortController();
     request.current = controller;
+    const timer = setTimeout(() => controller.abort(), timeout);
     setReading(true);
     try {
       const result = await fetch(path, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]),
+        body: JSON.stringify(payload), signal: controller.signal,
       });
       if (path === '/api/chat' && result.status === 429) {
-        setNotice('Today’s live AI allowance is used up. Guided finance tools are still available.');
+        setNotice('Live AI is rate-limited right now. Guided finance tools are still available.');
       }
       return result.ok ? await result.json() as T : null;
     } catch {
       return null;
     } finally {
-      if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setReading(false);
+      clearTimeout(timer);
+      if (request.current === controller) {
+        request.current = null;
+        setReading(false);
+      }
     }
   }
 
@@ -389,6 +393,16 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
   }
 
   async function send(value: string) {
+    try {
+      await handleTurn(value);
+    } catch {
+      setReading(false);
+      setNotice('I couldn’t finish that request. Check your records before trying it again.');
+      setAnswer(value);
+    }
+  }
+
+  async function handleTurn(value: string) {
     const reply = value.trim();
     if (!reply || locked || request.current) return;
     setAnswer('');
@@ -471,7 +485,8 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
     }
     const ledgerAnswer = answerLedgerQuestion(reply, state, today, readContext.current);
     const guide = ledgerAnswer?.scenario || !isGeneralFinanceQuestion(reply) ? ledgerAnswer : null;
-    if (guide && (guide.scenario || isQuestion || isFinanceFollowUp(reply)) && (!activePrompt || isQuestion || guide.scenario)) {
+    const shortFollowUp = readContext.current && !ledgerDraft && !purposeDraft && !activePrompt && reply.split(/\s+/).length <= 4;
+    if (guide && (guide.scenario || isQuestion || isFinanceFollowUp(reply) || shortFollowUp) && (!activePrompt || isQuestion || guide.scenario)) {
       addMessage('user', reply);
       showLedgerAnswer(guide);
       return;
@@ -519,12 +534,12 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
         showLedgerAnswer(researched);
         return;
       }
-      if (result?.answer) {
+      if (typeof result?.answer === 'string' && result.answer.trim()) {
         previousLiveAnswer.current = result.answer;
         addMessage('finch', result.answer, undefined, true, true);
         return;
       }
-      if (result?.reason === 'unavailable') setNotice('Live AI is temporarily unavailable. Guided finance tools are still available.');
+      if (!result || result.reason === 'unavailable') setNotice(message => message || 'Live AI is temporarily unavailable. Guided finance tools are still available.');
     }
     if (guide) {
       showLedgerAnswer(guide);
@@ -561,7 +576,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
               <span className="chat-starter-icon"><Icon size={17} aria-hidden="true" /></span>
               <span><strong>{label}</strong><small>{detail}</small></span><ArrowUpRight size={15} aria-hidden="true" />
             </button>)}
-            <button type="button" className="chat-starter" disabled={locked} onClick={() => void send(mode === 'demo' ? 'How much did I spend in ' + period(plan.referenceMonth) + '?' : 'How much did I spend this month?')}>
+            <button type="button" className="chat-starter" disabled={locked} onClick={() => void send('How much did I spend this month?')}>
               <span className="chat-starter-icon"><ListChecks size={17} aria-hidden="true" /></span>
               <span><strong>Review my spending</strong><small>See where my money went</small></span><ArrowUpRight size={15} aria-hidden="true" />
             </button>
@@ -667,7 +682,7 @@ export function MoneyPlanner({ state, mode, asOf, today, visible, canUseAI, busy
         </div>
       </div>
       <div className="chat-composer-footer">
-        <span className="field-help" id="chat-mode-description">{canUseAI && aiConsent ? 'Recent chat messages can go to OpenRouter. Ledger checks run in Finch.' : 'You approve any changes to your ledger.'}</span>
+        <span className="field-help" id="chat-mode-description">{mode === 'demo' && 'Demo date · ' + today + ' · '}{canUseAI && aiConsent ? 'Recent chat messages can go to OpenRouter. Ledger checks run in Finch.' : 'You approve any changes to your ledger.'}</span>
       </div>
     </form>
     {contextOpen && visible && <Modal title="Ledger context" className="chat-context-drawer" onClose={() => setContextOpen(false)}><PlanningContext {...{ plan, profile, display }} /></Modal>}

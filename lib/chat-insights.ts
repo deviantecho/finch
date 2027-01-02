@@ -9,7 +9,7 @@ type ScenarioIssue = 'amount' | 'currency' | 'multiple' | 'rate';
 type ScenarioInputs = { amount?: number; contribution?: number; saved?: number; buffer?: number; months?: number; deadline?: string; percent?: number; recurring?: boolean; cashForecast?: boolean; issue?: ScenarioIssue };
 type AmountField = 'amount' | 'contribution' | 'saved' | 'buffer';
 type Period = { start: string; end: string; month: string; label: string; calendar: boolean };
-type Query = { topic: Topic; period: Period; category?: string; merchant?: string; bill?: string; goal?: string; afterBills: boolean; waitingForPayday?: boolean; inputs?: ScenarioInputs };
+type Query = { topic: Topic; period: Period; category?: string; categories?: string[]; merchant?: string; bill?: string; goal?: string; afterBills: boolean; waitingForPayday?: boolean; inputs?: ScenarioInputs };
 export type LedgerAnswer = { answer: string; evidence?: Finding; contextQuestion: string; scenario?: true };
 
 const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -90,8 +90,12 @@ function entityIn(values: string[], text: string) {
     .filter(({ name }) => name && normalized.includes(` ${name} `)).sort((a, b) => b.name.length - a.name.length)[0]?.value;
 }
 
+function categoriesIn(message: string) {
+  return CATEGORIES.filter(category => categoryAliases[category]?.test(message) || new RegExp(`\\b${category}\\b`, 'i').test(message));
+}
+
 function categoryIn(message: string) {
-  return CATEGORIES.find(category => categoryAliases[category]?.test(message) || new RegExp(`\\b${category}\\b`, 'i').test(message));
+  return categoriesIn(message)[0];
 }
 
 function scenarioIn(message: string, goal?: string): Scenario | undefined {
@@ -190,8 +194,10 @@ function scenarioInputs(message: string, currency: string, topic: Scenario, prev
 const scenarioReply = /^(?:what if\s+)?(?:(?:my |the )?(?:new )?(?:price|balance|apr|interest|essentials|(?:monthly )?payment|target|deadline)(?: is| would be| will be| of)?\b|(?:i (?:can (?:pay|put|save|spend|set aside)|could (?:pay|put|save|spend|set aside)|have (?:already )?saved|owe|pay|want to keep)|it (?:costs|would cost|is))\b|i have [^.!?]{0,45}\bsaved\b)/i;
 const durationReply = new RegExp('^(?:(?:in|for|within|over)\\s+)?' + durationPattern + '[.!?]?$', 'i');
 const bareScenarioReply = /^(?:(?:at\s+)?[-−]?\s*(?:[\p{Sc}]|[A-Z]{3}\s+)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|thousand|lakh|m|million|%|months?|years?))?|(?:no interest|interest.free))[.!?]?$/iu;
+const paydayDay = /^(?:on |it['’]s |my payday is )?(?:the )?([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?: (?:of )?(this|next) month)?[.!]?$/i;
 
 function topicIn(message: string, goal?: string, bill?: string): Topic | undefined {
+  if (/\b(?:biggest|largest|highest|most expensive)\s+(?:single |individual )?(?:expense|purchase|transaction|payment|charge)\b/i.test(message)) return 'spending';
   if (/\b(?:duplicat\w*|charged twice|double charge)\b/i.test(message)) return 'duplicates';
   if (/\b(?:budget\w*|monthly limits?|over the limit|room left to spend|remaining spending limit)\b/i.test(message)) return 'budget';
   if (/\b(?:balance|after (?:my |the )?bills)\b/i.test(message)) return 'balance';
@@ -209,7 +215,7 @@ function merchantIn(message: string, topic: Topic, category?: string) {
   const match = /\b(?:at|from|with|on)\s+(.+?)(?=\s+(?:in|during|this|last|next|today|yesterday|on|over|for)\b|[?!.]|$)/i.exec(message)?.[1];
   if (!match || match.length > 80 || /^(?:the (?:start|end)|my |this |last |next |today$|yesterday$|\d{4}-)/i.test(match)) return;
   const normalized = normalizeDescription(match);
-  if (category && (normalized === category || ['groceries', 'grocery', 'dining', 'transportation', 'commuting', 'transit', 'fuel', 'rent', 'utilities', 'medical', 'healthcare'].includes(normalized))) return;
+  if (category && categoriesIn(normalized).includes(category)) return;
   if (namedMonth.test(normalized) || /^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|a|what|which)\b/i.test(normalized)) return;
   return normalized;
 }
@@ -220,7 +226,8 @@ function readQuery(message: string, state: FinanceState, today: string, previous
   const requestedPeriod = periodIn(message, today);
   const shortPeriod = Boolean(requestedPeriod && message.trim().split(/\s+/).length < 4);
   const scenarioDetail = scenarioReply.test(message) || bareScenarioReply.test(message.trim()) || durationReply.test(message.trim());
-  const usePrevious = previousQuestion && (followUp.test(message) || shortPeriod ||
+  const paydayReply = marker?.[1] === 'bills' && (paydayDay.test(message) || /^tomorrow[.!]?$/i.test(message));
+  const usePrevious = previousQuestion && (followUp.test(message) || shortPeriod || paydayReply ||
     Boolean(previousScenario && scenarioDetail));
   let previous: Query | undefined;
   if (usePrevious && marker) {
@@ -229,9 +236,11 @@ function readQuery(message: string, state: FinanceState, today: string, previous
       if (saved?.topic === marker[1] && validDate(saved.period?.start) && validDate(saved.period?.end)) previous = saved;
     } catch { /* Ignore stale context. */ }
   } else if (usePrevious) previous = readQuery(previousQuestion, state, today);
+  if (paydayReply && !previous?.waitingForPayday) return;
   const goal = entityIn(state.goals.map(item => item.name), message);
   const bill = entityIn(state.bills.map(item => item.name), message);
-  const category = categoryIn(message);
+  const categories = categoriesIn(message);
+  const category = categories[0];
   const scenario = scenarioIn(message, goal);
   const continueScenario = previousScenario && previous && (scenarioDetail || shortPeriod ||
     (followUp.test(message) && (Boolean(requestedPeriod) || /(?:\d|no interest)/i.test(message))));
@@ -248,10 +257,18 @@ function readQuery(message: string, state: FinanceState, today: string, previous
     delete inputs.months;
   }
   const awaitingPayday = topic === 'bills' && (/\b(?:before|until|through) (?:my |next )?payday\b/i.test(message) || Boolean(previous?.waitingForPayday && inherit));
-  const payday = awaitingPayday ? /\b\d{4}-\d{2}-\d{2}\b/.exec(message)?.[0] : undefined;
+  let payday = awaitingPayday ? /\b\d{4}-\d{2}-\d{2}\b/.exec(message)?.[0] : undefined;
+  if (awaitingPayday && !payday) {
+    const day = paydayDay.exec(message.trim());
+    if (day) {
+      const next = day[2]?.toLowerCase() === 'next' || (!day[2] && Number(day[1]) <= Number(today.slice(8)));
+      payday = shiftMonth(today.slice(0, 7), Number(next)) + '-' + day[1].padStart(2, '0');
+    } else if (/\btomorrow\b/i.test(message)) payday = shiftDate(today, 1);
+  }
   const paydayRange = validDate(payday) && payday > today ? datePeriod(today, shiftDate(payday, -1)) : undefined;
   return { topic, period: paydayRange ?? requestedPeriod ?? (inherit ? previous?.period : undefined) ?? monthPeriod(today.slice(0, 7)),
     category: category ?? (inherit ? previous?.category : undefined),
+    categories: categories.length > 1 ? categories : !category && inherit ? previous?.categories : undefined,
     merchant: localScenario ? undefined : merchantIn(message, topic, category) ?? (inherit && !category ? previous?.merchant : undefined),
     bill: bill ?? (inherit ? previous?.bill : undefined),
     goal: goal ?? (inherit ? previous?.goal : undefined),
@@ -261,7 +278,7 @@ function readQuery(message: string, state: FinanceState, today: string, previous
   };
 }
 
-const titleCase = (value: string) => value[0].toUpperCase() + value.slice(1);
+const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const isSpending = (entry: Transaction) => entry.type === 'expense' || entry.type === 'refund';
 const net = (entries: Transaction[]) => entries.reduce((total, entry) => total + (entry.type === 'refund' ? -entry.amount : entry.amount), 0);
 
@@ -437,7 +454,23 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
   if (!message.trim() || !validDate(today)) return null;
   if (/^(?:please\s+)?(?:add|log|record|create|set|update|edit|delete|remove|mark|track)\b/i.test(message.trim())) return null;
   const comparison = /\b(?:compare|compared|difference|changed|change|vs\.?|versus|(?:higher|lower|more|less)\b.*\bthan)\b/i.test(message);
-  const [currentText, compareText] = comparison ? message.split(/\b(?:vs\.?|versus|compared (?:to|with)|than)\b/i, 2) : [message];
+  let [currentText, compareText] = comparison ? message.split(/\b(?:vs\.?|versus|compared (?:to|with)|than)\b/i, 2) : [message];
+  if (comparison && !compareText) {
+    // Only split "and"/"with" between periods, never inside a category list or merchant.
+    for (const part of message.matchAll(/\s+(?:and|with|to)\s+/gi)) {
+      const left = message.slice(0, part.index);
+      const right = message.slice(part.index + part[0].length);
+      if (!periodIn(left, today) || !periodIn(right, today)) continue;
+      currentText = left;
+      compareText = right;
+      break;
+    }
+  }
+  if (compareText) {
+    const a = namedMonth.exec(currentText), b = namedMonth.exec(compareText);
+    if (a && b?.[2] && !a[2]) currentText = currentText.replace(namedMonth, a[1] + ' ' + b[2]);
+    if (b && a?.[2] && !b[2]) compareText = compareText.replace(namedMonth, b[1] + ' ' + a[2]);
+  }
   const query = readQuery(currentText.trim(), state, today, previousQuestion);
   if (!query) return null;
   const { topic, period, category, merchant, bill, goal, afterBills } = query;
@@ -445,11 +478,19 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
   const posted = state.transactions.filter(entry => entry.date <= today);
   const rowsIn = (range: Period) => posted.filter(entry => entry.date >= range.start && entry.date <= range.end);
   const rows = rowsIn(period);
-  const filtered = (entries: Transaction[]) => entries.filter(entry => (!category || entry.category === category) && (!merchant || ` ${normalizeDescription(entry.description)} `.includes(` ${merchant} `)));
+  const categories = query.categories ?? (category ? [category] : []);
+  const filtered = (entries: Transaction[]) => entries.filter(entry => (!categories.length || categories.includes(entry.category)) && (!merchant || ` ${normalizeDescription(entry.description)} `.includes(` ${merchant} `)));
   const label = period.end > today && period.start <= today ? `${period.label} through ${dateText(today)}` : period.label;
   const contextQuestion = `${topic}\u241f${JSON.stringify(query)}`;
   const answer = (text: string, evidence?: Finding): LedgerAnswer => ({ answer: text, contextQuestion, ...(evidence ? { evidence } : {}) });
 
+  const dates = message.match(/\b\d{4}-\d{1,2}(?:-\d{1,2})?\b/g) ?? [];
+  if (dates.some(date => !validDate(date.length === 7 ? date + '-01' : date))) {
+    return answer('That date isn’t valid. Please use a real date in YYYY-MM-DD format, or a month in YYYY-MM format.');
+  }
+  if (!comparison && dates.length === 2 && dates[0] > dates[1]) {
+    return answer('The start date is after the end date. Which date range did you mean?');
+  }
   if (query.inputs) return answerScenario(query, state, today, posted, rows, contextQuestion);
 
   if (topic === 'goals') {
@@ -462,7 +503,7 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
 
   if (topic === 'bills') {
     if (query.waitingForPayday) {
-      return answer('When is your next payday? Give me a date and I’ll list the confirmed bills scheduled before it.');
+      return answer('When is your next payday? Give me a future date in YYYY-MM-DD format or say “the 15th” and I’ll list the confirmed bills scheduled before it.');
     }
     const months = [period.month];
     while (months.at(-1)! < period.end.slice(0, 7) && months.length < 12) months.push(shiftMonth(months.at(-1)!, 1));
@@ -479,16 +520,26 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
 
   if (topic === 'budget') {
     const budgetPeriod = period.calendar ? period : monthPeriod(period.month);
-    const budgetRows = rowsIn(budgetPeriod).filter(isSpending).filter(entry => !category || entry.category === category);
-    const plans = state.budgets.filter(item => !category || item.category === category);
-    const subject = category ? `${titleCase(category)} budget` : 'Combined monthly budget';
+    const budgetRows = rowsIn(budgetPeriod).filter(isSpending).filter(entry => !categories.length || categories.includes(entry.category));
+    const plans = state.budgets.filter(item => !categories.length || categories.includes(item.category));
+    const subject = category ? categories.map(titleCase).join(' + ') + ' budget' : 'Combined monthly budget';
+    if (categories.length > 1 && plans.length !== categories.length) {
+      const missing = categories.filter(name => !plans.some(plan => plan.category === name));
+      return answer('I need a monthly limit for ' + missing.map(titleCase).join(' and ') + ' before I can compare these budgets together.');
+    }
     const spent = net(budgetRows);
     const limit = plans.reduce((total, item) => total + item.limit, 0);
     const headline = !plans.length ? `There’s no recorded ${category ? `${category} limit` : 'monthly budget'} for me to compare against.`
       : `${subject} for ${budgetPeriod.label} is ${fmt(limit)}. You’ve recorded ${fmt(spent)} in net spending${spent > limit ? `, ${fmt(spent - limit)} over the limit.` : `, leaving ${fmt(limit - spent)} against the limit.`}`;
     const wantsSteps = /\b(?:how (?:can|do|should|could) i|what can i do|stay (?:under|within)|avoid overspending)\b/i.test(message);
     const remainingDays = Math.round((Date.parse(budgetPeriod.end) - Date.parse(today)) / 86400000);
-    const pacing = plans.length && wantsSteps && budgetPeriod.month === today.slice(0, 7) && remainingDays > 0
+    const over = plans.map(plan => ({ name: plan.category, limit: plan.limit, excess: net(budgetRows.filter(row => row.category === plan.category)) - plan.limit }))
+      .filter(item => item.excess > 0).sort((a, b) => b.excess - a.excess)[0];
+    const nextPeriod = monthPeriod(shiftMonth(budgetPeriod.month, 1));
+    const pacing = wantsSteps && over
+      ? (categories.length === 1 ? '' : ' Start with ' + titleCase(over.name) + '. It’s ' + fmt(over.excess) + ' over its monthly limit.')
+        + ' Check the linked purchases for duplicate charges. For ' + nextPeriod.label + ', the same limit works out to ' + fmt(Math.floor(over.limit / Number(nextPeriod.end.slice(8)))) + ' a day on average for ' + titleCase(over.name) + '.'
+      : plans.length && wantsSteps && budgetPeriod.month === today.slice(0, 7) && remainingDays > 0
       ? spent < limit ? ' Across the ' + remainingDays + ' days after today, that’s about ' + fmt(Math.floor((limit - spent) / remainingDays)) + ' a day. Set aside anything you still need to pay before using that room.'
         : ' The recorded limit has no room left. Check what’s already committed and pause or postpone flexible purchases where possible.'
       : '';
@@ -535,7 +586,12 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
   const matches = filtered(rows).filter(eligible);
   const amount = net(matches);
   const subject = topic === 'income' ? 'income' : 'net spending';
-  const scope = `${category ? ` in ${titleCase(category)}` : ''}${merchant ? ` matching “${merchant}”` : ''}`;
+  const scope = `${category ? ` in ${categories.map(titleCase).join(' and ')}` : ''}${merchant ? ` matching “${merchant}”` : ''}`;
+  if (topic === 'spending' && /\b(?:biggest|largest|highest|most expensive)\s+(?:single |individual )?(?:expense|purchase|transaction|payment|charge)\b/i.test(message)) {
+    const biggest = matches.filter(entry => entry.type === 'expense').sort((a, b) => b.amount - a.amount)[0];
+    return biggest ? answer('Your largest individual expense' + scope + ' in ' + label + ' was ' + fmt(biggest.amount) + ' for ' + biggest.description + ' on ' + dateText(biggest.date) + ' before refunds.', evidenceFor('Largest expense', [biggest]))
+      : answer('I found no posted expenses' + scope + ' for ' + label + '.');
+  }
   if (comparison) {
     const requested = compareText ? periodIn(compareText, today) : undefined;
     const aligned = previousPeriod(period, today);
@@ -551,6 +607,8 @@ export function answerLedgerQuestion(message: string, state: FinanceState, today
   const byCategory = new Map<string, number>();
   for (const entry of matches) byCategory.set(entry.category, (byCategory.get(entry.category) ?? 0) + (entry.type === 'refund' ? -entry.amount : entry.amount));
   const top = [...byCategory].filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
-  const breakdown = topic === 'spending' && !category && !merchant && top.length > 0 ? `\n\nLargest categories in your records\n${top.map(([key, value]) => `- ${titleCase(key)} · ${fmt(value)}`).join('\n')}` : '';
+  const breakdown = topic === 'spending' && categories.length > 1
+    ? '\n\n' + categories.map(name => '- ' + titleCase(name) + ' · ' + fmt(byCategory.get(name) ?? 0)).join('\n')
+    : topic === 'spending' && !category && !merchant && top.length > 0 ? `\n\nLargest categories in your records\n${top.map(([key, value]) => `- ${titleCase(key)} · ${fmt(value)}`).join('\n')}` : '';
   return answer(`Your recorded ${subject}${scope} for ${label} was ${fmt(amount)}${topic === 'spending' ? ' after refunds' : ''}.${breakdown}`, evidenceFor(topic === 'income' ? 'Recorded income' : 'Recorded spending', matches));
 }

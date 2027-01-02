@@ -16,7 +16,17 @@ export const metadata: Metadata = {
   icons: { icon: "/favicon.svg?v=3", apple: "/favicon.svg?v=3" },
 };
 
-export const viewport: Viewport = { themeColor: "#edf3fa", colorScheme: "light" };
+export const viewport: Viewport = { colorScheme: "light dark" };
+
+// Set the palette before first paint, including when the browser blocks storage.
+const themeInit = `(() => {
+  let theme;
+  try { theme = localStorage.getItem('finch-theme'); } catch {}
+  document.documentElement.dataset.theme =
+    theme === 'light' || theme === 'dark' ? theme : 'system';
+  document.documentElement.dataset.palette = theme === 'light' || theme === 'dark'
+    ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+})();`;
 
 export default function RootLayout({
   children,
@@ -24,7 +34,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={manrope.variable}>
+    <html lang="en" className={manrope.variable} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeInit }} /></head>
       <body className="antialiased">{children}</body>
     </html>
   );

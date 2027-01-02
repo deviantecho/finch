@@ -36,6 +36,12 @@ The interface uses light blue surfaces, navy accents and a sidebar, a large bala
 - A conversational Money Plan that drafts category limits, savings targets, recurring schedules and transaction category fixes from ledger evidence.
 - A self-contained fictional demo that works without a database or model key.
 
+### Appearance and availability
+
+Choose System, Light or Dark from the header or Settings. The preference stays in this browser. In the fictional demo, “today” is the last day of the selected ledger month and the planner prepares the following month. Personal workspaces use the local calendar date.
+
+After a successful visit, supported browsers keep a copy of the public loading page and static assets for the home page. If the host is slow or unavailable, Ask Finch can still answer local questions about the demo. The service worker never caches account data or API replies. Use **Reconnect** when the connection returns. Personal workspaces and live model replies require the server. Finch never automatically resubmits a write after an interruption.
+
 ### Ask Finch
 
 Finch opens to **Ask Finch**. Ask what you spent, what bills are due, whether a purchase fits or how much to save each month. Finch can also estimate a debt payoff from a balance, APR and monthly payment supplied in chat. Tell Finch what you spent or which monthly limit, bill or goal you want to change. It asks for missing details and shows ledger changes for you to approve.
@@ -118,7 +124,7 @@ Open **http://localhost:5173**. Next.js loads `.env.local` for development. Neve
 
 Live AI requires the database even for anonymous demo reviews because its quotas are persisted there. `APP_URL`, when set, must match the exact browser origin (scheme, host and port). Leave it empty in development to derive the request origin; on Render set it to the public HTTPS URL. A `localhost`/`127.0.0.1` or port mismatch correctly rejects writes.
 
-Schema initialization runs on the first database request and when the production server starts. To initialize explicitly with a local environment file:
+Finch starts serving the demo immediately. The first database request initializes the schema, and a failed initialization can be retried on the next request. To initialize explicitly with a local environment file:
 
 ```sh
 node --env-file=.env.local scripts/migrate-postgres.mjs
@@ -165,7 +171,7 @@ Use a Node web service connected to this repository and a durable PostgreSQL dat
 - Runtime: Node 24
 - Environment: `DATABASE_URL`, `APP_URL`; optionally `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`
 
-Use the database provider's connection string and required TLS parameters. Keep credentials in the host's secret environment settings. The server binds to `0.0.0.0` and the host-supplied `PORT`; startup initializes the schema. The current public service uses Render's default TCP health check; `/api/health` was tested separately over HTTP. That endpoint checks process responsiveness, not database or model readiness. Confirm all three separately for a new deployment.
+Use the database provider's connection string and required TLS parameters. Keep credentials in the host's secret environment settings. The server binds to `0.0.0.0` and the host-supplied `PORT` before any database connection is needed. The current public service uses Render's default TCP health check; `/api/health` was tested separately over HTTP. That endpoint checks process responsiveness, not database or model readiness. Confirm all three separately for a new deployment.
 
 ## Verification
 
@@ -179,7 +185,7 @@ npm run test:browser
 node scripts/smoke-test.mjs http://localhost:5173
 ```
 
-`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL. The browser suite starts the standalone build and exercises the trip conversation with fictional data and a mocked provider. [The agent evaluation](evals/README.md) runs separately with fictional ledgers and a live model.
+`npm test` exercises the financial engine, import/export, agent loop with mocked provider responses, HTTP boundaries and actual auth/workspace routes. Database integration tests execute PostgreSQL SQL in PGlite (PostgreSQL in WebAssembly), not a mock SQL parser. Production uses the `pg` driver against remote PostgreSQL. The browser suite starts the production build with an unreachable test database. It covers chat, trip planning, dark mode, mobile layouts, offline reloads, rate limits, interrupted saves and a synthetic ledger of 10,000 records. [The agent evaluation](evals/README.md) runs separately with fictional ledgers and a live model.
 
 The smoke script is read-only by default. Add `--review` to explicitly request one real model review when configured. Add `--auth` with `FINCH_SMOKE_USERNAME` and `FINCH_SMOKE_PASSWORD` for an existing test account; it signs in and revokes the new session afterward. It does not create an account. Automated provider tests use mocked responses; they do not measure model accuracy. Deployed database and provider behavior require separate smoke checks.
 

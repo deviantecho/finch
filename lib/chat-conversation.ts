@@ -28,6 +28,7 @@ export function isChatQuestion(message: string) {
 
 export function isGeneralFinanceQuestion(message: string) {
   const text = message.trim().replace(polite, '');
+  if (/\b(?:stay|stick|keep)\s+(?:under|within|to)\s+(?:my|our|the)\b[^?!.]{0,40}\bbudgets?\b/i.test(text)) return false;
   const coaching = /\b(?:how (?:can|could|do|should) (?:i|we) (?:better )?(?:manage|budget|plan|handle|stay|stick|build|organize|prioriti[sz]e)|what should (?:i|we) do|best way to|(?:advice|tips|ideas|strateg(?:y|ies)) (?:for|to|on|about)|give me (?:advice|tips|ideas))\b/i;
   return coaching.test(text) || (/^(?:what (?:is|are|does)|how (?:does|do)|explain|define|teach me)\b/i.test(text)
     && !/\b(?:my|our|me|i|this month|last month|today|yesterday)\b/i.test(text.replace(/\b(?:teach|tell|give) me\b/gi, '')));

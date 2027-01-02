@@ -17,9 +17,10 @@ export default defineConfig({
     launchOptions: executablePath ? { executablePath } : {},
   },
   webServer: {
-    command: 'node .next/standalone/server.js',
+    command: 'node scripts/start-node.mjs',
     url: baseURL + '/api/health',
     reuseExistingServer: false,
-    env: { HOSTNAME: '127.0.0.1', PORT: '5262', APP_URL: baseURL, DATABASE_URL: '', OPENROUTER_API_KEY: '' },
+    // A refused database connection must not prevent the demo from starting.
+    env: { FINCH_LOCAL_ONLY: '1', PORT: '5262', APP_URL: baseURL, DATABASE_URL: 'postgres://127.0.0.1:1/unreachable', OPENROUTER_API_KEY: '' },
   },
 });

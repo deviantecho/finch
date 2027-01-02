@@ -25,9 +25,12 @@ export const CATEGORY_COLORS: Record<string, string> = {
 };
 export const MAX_MONEY = 100_000_000_000;
 export const DEFAULT_CURRENCY = 'INR';
-export const CURRENCIES = Intl.supportedValuesOf('currency');
+// Older WebViews can format currencies but do not expose a list of codes.
+export const CURRENCIES = Intl.supportedValuesOf?.('currency') ?? (
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XDR XOF XPF XSU YER ZAR ZMW ZWG ZWL'
+).split(' ');
 const currencyCodes = new Set(CURRENCIES);
-const currencyNames = new Intl.DisplayNames('en', { type: 'currency' });
+const currencyNames = Intl.DisplayNames && new Intl.DisplayNames('en', { type: 'currency' });
 const currencyFormats = new Map<string, { format: Intl.NumberFormat; digits: number; symbol: string }>();
 export const emptyState = (): FinanceState => ({ transactions: [], budgets: [], bills: [], goals: [], audit: [], currency: DEFAULT_CURRENCY, openingBalance: 0 });
 
@@ -35,7 +38,7 @@ export function isSupportedCurrency(value: unknown): value is string {
   return typeof value === 'string' && currencyCodes.has(value);
 }
 
-export function currencyName(currency: string) { return currencyNames.of(currency) ?? currency; }
+export function currencyName(currency: string) { return currencyNames?.of(currency) ?? currency; }
 
 function currencyFormat(currency: string) {
   const cached = currencyFormats.get(currency);
@@ -230,19 +233,24 @@ export function outstandingBills(state: FinanceState, month: string) {
   monthValue(month);
   const lastDay = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate();
   const bills = state.bills.filter((b) => b.active);
+  const merchants = bills.map(bill => ({ bill, merchant: normalizeDescription(bill.name), day: Math.min(lastDay, bill.day) }));
   const allocated = new Map<string, Transaction[]>();
   // A payment can satisfy only one schedule. Prefer the most specific merchant,
   // then the nearest due day. Tied matches remain unresolved for user review.
   for (const t of filterTransactions(state.transactions, { month })) {
     if (t.type !== 'expense' && t.type !== 'refund') continue;
     const description = ` ${normalizeDescription(t.description)} `;
-    const candidates = bills.map(bill => ({ bill, merchant: normalizeDescription(bill.name), distance: Math.abs(Number(t.date.slice(8)) - Math.min(lastDay, bill.day)) }))
+    const day = Number(t.date.slice(8));
+    const candidates = merchants
       .filter(({ bill, merchant }) => merchant && t.category === bill.category && description.includes(` ${merchant} `))
+      .map(({ bill, merchant, day: due }) => ({ bill, merchant, distance: Math.abs(day - due) }))
       .sort((a, b) => b.merchant.length - a.merchant.length || a.distance - b.distance);
     const winner = candidates[0];
     if (!winner) continue;
     if (candidates[1] && candidates[1].merchant.length === winner.merchant.length && candidates[1].distance === winner.distance) continue;
-    allocated.set(winner.bill.id, [...(allocated.get(winner.bill.id) || []), t]);
+    const group = allocated.get(winner.bill.id);
+    if (group) group.push(t);
+    else allocated.set(winner.bill.id, [t]);
   }
   return bills.map((bill) => {
     const matches = allocated.get(bill.id) || [];
@@ -342,7 +350,12 @@ export function reviewFinance(state: FinanceState, month: string): FinanceReview
   const previous = summary(state, previousMonth);
   const minimumIncrease = state.currency === DEFAULT_CURRENCY ? 50_000 : Math.max(1, Math.ceil(previous.expense / 100));
   const groups = new Map<string, Transaction[]>();
-  for (const t of tx) { const key = transactionFingerprint(t); groups.set(key, [...(groups.get(key) || []), t]); }
+  for (const t of tx) {
+    const key = transactionFingerprint(t);
+    const matches = groups.get(key);
+    if (matches) matches.push(t);
+    else groups.set(key, [t]);
+  }
   for (const entries of groups.values()) if (entries.length > 1) findings.push({ id: `duplicate-${entries[0].id}`, title: 'Possible duplicate payment', detail: `${entries.length} records share the date, description and ${displayMoney(entries[0].amount)} amount for ${entries[0].description}. They may be separate purchases; review before removing anything.`, severity: 'warning', transactionIds: entries.map((t) => t.id) });
   for (const budget of state.budgets) {
     const spent = current.categoryTotals[budget.category] || 0;
